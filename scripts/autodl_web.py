@@ -39,7 +39,12 @@ GONE = {"released", "release", "create_failed"}
 
 class Web:
     def __init__(self, session_file: str):
-        s = json.loads(Path(session_file).read_text(encoding="utf-8"))
+        # 环境变量 AUTODL_TOKEN（+ AUTODL_APP_VERSION）优先：会话不落盘
+        import os
+        if os.environ.get("AUTODL_TOKEN"):
+            s = {"token": os.environ["AUTODL_TOKEN"], "app_version": os.environ.get("AUTODL_APP_VERSION", "")}
+        else:
+            s = json.loads(Path(session_file).read_text(encoding="utf-8"))
         self.headers = {"Authorization": s["token"], "AppVersion": s.get("app_version") or "0.0.0",
                         "Content-Type": "application/json", "Referer": BASE + "/console/instance/list"}
 

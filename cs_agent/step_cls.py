@@ -27,7 +27,9 @@ from pathlib import Path
 
 MERGE = {"OK": "OK", "FIRST_ERR": "ERR", "OVERFIX": "ERR", "VIOLATION": "ERR", "VIOLATION_S1": "ERR", "INFO_ERR": "ERR",
          "USER_CORRECTED": "ERR", "AFTER_ERR": "AFTER_ERR", "FIX": "FIX", "TRY": "TRY", "LOOP": "TRY", "HANDOFF": "TRY",
-         "LUCKY": "OK"}
+         "LUCKY": "OK",
+         # 新步骤规范（docs/cs_step_label_spec.md，scripts/analysis/cs_relabel.py build）的细标签，并到同样 5 类，和旧版 critic 可比
+         "ERR": "ERR", "STEP_ERR": "ERR", "SLIP": "ERR", "STUCK": "AFTER_ERR"}
 CLASSES = ["OK", "ERR", "AFTER_ERR", "FIX", "TRY"]
 REWARD = {"OK": 1.0, "ERR": -2.0, "AFTER_ERR": -1.0, "FIX": 3.0, "TRY": 0.5}
 
