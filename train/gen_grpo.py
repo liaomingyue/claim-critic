@@ -288,6 +288,9 @@ def build_rewarder(args):
         return V2SevRewarder(cl, load_temps(args.temps), nat_gate=args.nat_gate, crit=bool(args.crit_gate), crit_lo=args.crit_lo, crit_hi=args.crit_hi,
                              fail_scale=args.fail_scale, shape=args.v2_shape, err_gate=args.err_gate,
                              err_gate_start=args.err_gate_start, hard_shape=args.hard_shape, hard_base=args.hard_base, warm_samples=args.err_gate_warm * args.n * args.prompts_per_step)
+    if args.reward == "cs":   # 客服错误生成器：代码类型门 + 9B 真假判别器（train.gen_reward_cs）
+        from train.gen_reward_cs import build
+        return build(cl, args, load_temps(args.temps))
     if args.reward == "ops":   # 按操作清单造错的生成器：三个阶段逐步加难（train.gen_reward_ops）
         from train.gen_reward_ops import OpsRewarder
         return OpsRewarder(cl, load_temps(args.temps), stage=args.ops_stage, err_gate=args.ops_err_gate, nat_gate=args.nat_gate, op_gate=args.op_gate,
@@ -1171,7 +1174,11 @@ def main() -> None:
     ap.add_argument("--err_gate_start", type=float, default=None, help="v2sev hard：动态门槛起点（不设 = 固定 err_gate）")
     ap.add_argument("--err_gate_warm", type=int, default=0, help="v2sev hard：门槛从起点升到终值用多少步")
     ap.add_argument("--fail_scale", type=float, default=0.1, help="v2sev：没过门槛时奖励 = fail_scale × sev")
-    ap.add_argument("--reward", choices=["default", "target", "v2sev", "ops"], default="default", help="target = 真实性主力、正确性和 critic 只扣分（gen_reward.TargetRewarder）")
+    ap.add_argument("--reward", choices=["default", "target", "v2sev", "ops", "cs"], default="default", help="target = 真实性主力、正确性和 critic 只扣分（gen_reward.TargetRewarder）")
+    ap.add_argument("--cs_eps", default="", help="cs：源轨迹 jsonl（空格分隔；空 = 环境变量 CS_EPS）")
+    ap.add_argument("--cs_tasks", default="", help="cs：tau2 tasks.json（gold 写操作；空 = 环境变量 CS_TASKS）")
+    ap.add_argument("--cs_stage", type=int, default=1, choices=[0, 1, 2], help="cs：0 = cs1 旧奖励（类型门 + 判别器）；1 = 同 RAG 阶段一（类型门 + sev × nat × opm 几何平均 × obv，判别器只进组内排名）；2 = 再加 critic 难度带")
+    ap.add_argument("--cs_policy", default="", help="cs：sev 提示里的策略文本（空 = 环境变量 CS_POLICY）")
     ap.add_argument("--ops_stage", type=int, default=1, choices=[1, 2, 3], help="ops：1 = 真错 × 自然 × 操作一致；2 = 过门槛后 critic 越低分越高；3 = 只在 critic 拿不准的区间给分")
     ap.add_argument("--ops_err_gate", type=float, default=0.5, help="ops：sev4 P(有错) 门槛")
     ap.add_argument("--op_gate", type=float, default=0.5, help="ops：opm P(操作一致) 门槛")
@@ -1181,6 +1188,15 @@ def main() -> None:
     ap.add_argument("--ops_obv_pen", type=float, default=0.5, help="ops：critic 已经明确认得出的样本（P ≥ 0.7 起）扣分的上限，0 = 不看 critic")
     ap.add_argument("--ops_refs", default="", help="ops：进入本阶段时真错、自然、操作一致三项各自的平均概率（逗号分隔）；给了就逐项守住，任何一项掉下去难度权重都调小")
     ap.add_argument("--ops_w_fixed", type=int, default=0, help="ops 阶段二 / 三：1 = 难度权重固定为 ops_w_hard，整段训练不变")
+    ap.add_argument("--cs_div_target", type=int, default=0, help="cs：1 = 多样性全局项改成和均匀目标分布比（扎堆的罚、少见的加分，系数夹在 [0.5, 2]）")
+    ap.add_argument("--cs_div_window", type=int, default=1024, help="cs：多样性实际分布的统计窗口（每张卡每个维度最近多少条）")
+    ap.add_argument("--cs_div_lo", type=float, default=0.5, help="cs：多样性系数下限")
+    ap.add_argument("--cs_div_hi", type=float, default=2.0, help="cs：多样性系数上限")
+    ap.add_argument("--cs_div_pow", type=float, default=1.0, help="cs：多样性系数 = (目标/实际)^pow，< 1 更温和")
+    ap.add_argument("--cs_cond_w", type=float, default=0.0, help="cs：> 0 时提示里指定写法（gen_check cond），奖励 × (1 − w + w × 分类模型给的照做概率)")
+    ap.add_argument("--cs_soft_gate", type=float, default=0.0, help="cs：> 0 时三项都 ≥ 这个值的近门槛样本也给难度分（乘 Π min(1, p / 0.5)）和多样性系数")
+    ap.add_argument("--cs_critic_calib", default="", help="cs：critic 按误报率对齐的映射表（cs_agent/critic_calib.py build 的输出）；空 = 不映射")
+    ap.add_argument("--cs_disc_tol", type=float, default=0.0, help="cs：> 0 时开判别器护栏，某张卡近期判别器均值超过起步基准 + 这个值就关掉这张卡的判别器排名项")
     ap.add_argument("--ops_clear", type=float, default=0.0, help="ops 阶段二 / 三：> 0 时难度项再乘 min(1, P(明显错) / 这个值)²，难度分只给错得明显的样本")
     ap.add_argument("--ops_div", type=float, default=0.0, help="ops：> 0 时加组内多样性，达标样本里改动签名重合度 ≥ 这个值的算同一种改法，分摊奖励")
     ap.add_argument("--ops_div_rare", type=float, default=0.0, help="ops：> 0 时节点和类别的占比系数改成双向的 (目标占比 / 实际占比) 的这个次方：占比高的重罚，占比低的加分")

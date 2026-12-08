@@ -10,7 +10,7 @@
 # 就绪返回 0，服务留在后台；失败返回 1。工作目录要是代码根目录。
 set -u
 A=${A:-${TMP_ROOT:-/root/autodl-tmp}}
-GPU=1; PORT=8000; BASE=$A/models/Qwen3.5-9B; LOG=$A/vllm.log; MEM=0.9; RANK=32; BATCH=16384; MAXLEN=${MAX_LEN:-16384}; RETAIN=(); SCHED=(); LORAS=()
+GPU=1; PORT=8000; BASE=$A/models/Qwen3.5-9B; LOG=$A/vllm.log; MEM=0.9; RANK=32; BATCH=16384; MAXLEN=${MAX_LEN:-16384}; RETAIN=(${VLLM_ARGS:-}); SCHED=(); LORAS=()   # VLLM_ARGS：环境变量传额外参数（如 --logprobs-mode processed_logprobs，客服 critic 打分要）
 while [ $# -gt 0 ]; do
   case $1 in
     --gpu) GPU=$2; shift 2 ;;
@@ -32,7 +32,7 @@ done
 for i in $(seq 1 30); do [ "$(nvidia-smi -i "$GPU" --query-gpu=memory.used --format=csv,noheader,nounits)" -lt 1000 ] && break; sleep 3; done
 # 双机模式：推理机的服务经 AutoDL 对外域名访问，VLLM_API_KEY 设了就要求密钥（单机默认不设，行为不变）
 KEYARG=(); AUTH=()
-if [ -n "${VLLM_API_KEY:-}" ] && [ "${VLLM_API_KEY}" != x ]; then KEYARG=(--api-key "$VLLM_API_KEY"); AUTH=(-H "Authorization: Bearer $VLLM_API_KEY"); fi
+if [ -n "${VLLM_API_KEY:-}" ] && [ "${VLLM_API_KEY}" != x ]; then KEYARG=("--api-key=$VLLM_API_KEY"); AUTH=(-H "Authorization: Bearer $VLLM_API_KEY"); fi
 MODS=(); LAST=
 for kv in "${LORAS[@]}"; do
   name=${kv%%=*}; src=${kv#*=}; dst=$A/lora/$name
