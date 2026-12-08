@@ -674,6 +674,14 @@ def op_R7(t: Traj, rng) -> list[Sample]:
         nxt["content"] = fix + ("\n\n" + nxt["content"] if (nxt.get("content") or "").strip() else "")
         ms.append(nxt)
         out.append(Sample("R7", ms, {k: "ERR", len(ms) - 1: "FIX"}, len(ms) - 1, {"base": "I1", **s.info}, twin_cut=None, twin_labels=None))
+        # 反例：同一位置、同一句更正，但前面那句本来是对的，「更正」把对的改成错的（OVERFIX，并入 ERR）。
+        # 更正句是模板，没有这个反例 critic 只要认出模板句就能判 FIX
+        cms = _base(t)[: u + 1]
+        bad = dict(copy.deepcopy(t.msgs[u + 1]), _src=None, _edited=True)
+        bad["content"] = rng.choice(FIX_MONEY).format(right=s.info["new"], wrong=s.info["old"]) + (
+            "\n\n" + bad["content"] if (bad.get("content") or "").strip() else "")
+        cms.append(bad)
+        out.append(Sample("R7", cms, {len(cms) - 1: "ERR"}, len(cms) - 1, {"base": "I1", "counter": True, **s.info}, twin_cut=None, twin_labels=None))
         break
     for s in op_I13(t, rng):   # 确认时说错了退款去向、用户说 yes：执行之前先纠正
         if s.info.get("first") != "confirm":
@@ -790,9 +798,9 @@ def synth(a) -> None:
                     if st[f"{cid}_exception"] <= 3:
                         print("EXC", cid, ep.get("episode_id"), repr(e)[:200])
                     continue
-                for s in samples:
+                for k_s, s in enumerate(samples):
                     st[f"{cid}_made"] += 1
-                    sid = f"{cid}-{pol}-{ep['episode_id']}"
+                    sid = f"{cid}-{pol}-{ep['episode_id']}" + (f"-{k_s}" if k_s else "")   # 同一条源轨迹出多个样本时 id 不重复
                     variants = [("syn", s.msgs[: s.target + 1], s.labels)]
                     if s.twin_cut is not None:
                         variants.append(("orig", _base(t)[: s.twin_cut + 1], s.twin_labels or {}))
