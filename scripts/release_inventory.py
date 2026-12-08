@@ -8,6 +8,12 @@
   data/synth     L2：错误合成（生成器 v2 的 Claude 标注、sev / RM2 标注、两轮盲区补样本的候选和 Claude 核实）
   data/rm        L2：各打分模型的训练 / 校准 / 测试集（由 data/core、data/synth 派生，打包方便直接训）
   models         L1 / L2：LoRA adapter（只发 LoRA，不发基座）+ 各打分模型的校准温度（report.json）
+
+分批发布（--release）：
+  core   第一批：2B 的 RAG 主线（表 1–9），liao11/claim-critic-data / claim-critic-models
+  q9b    第二批：全 9B 闭环（表 11–14），追加到 core 的两个仓库（新包 q9b.tar.gz / q9b.tar，MANIFEST 合并）
+  agent  第二批：客服 Agent 迁移，单独的两个仓库 liao11/claim-critic-agent-data / claim-critic-agent-models
+         APIGen-MT（CC-BY-NC-4.0）的原文和由它派生的行不转发：见 APIGEN_EXCLUDE 和 release_pack.drop_row
 """
 from __future__ import annotations
 
@@ -79,6 +85,114 @@ def entries() -> list[tuple[str, str, str]]:
     return e
 
 
+# ---------------- 第二批：全 9B 闭环（表 11–14），追加到 core 的仓库 ----------------
+Q9B_RM = ["rm1__core_9b", "rm1__core_r2_bfcl_9b", "rm1__core_sp1l_9b", "rm1__core_of9all_9b", "rm1__core_of9r2all_9b", "rm1__core_of9r2nall_9b",
+          "sev__v4_9b", "sev__v5_9b", "rm2__v4_9b", "rm2__v5_9b", "opm__v1_9b", "opm__v2_9b", "rm2__d2_9b", "sat_pair__core_9b", "refuse__core_9b"]
+Q9B_RAG = {"rag-sft-core-9b": "adapters/rag-sft-core_9b/adapter",
+           "RAG9-start": "adapters/9b-grpo-r3_core_q9b_p9r9/step200",         # §7.8：9B 策略 + 9B critic 200 步，闭环起点
+           "RAG9-r2b": "adapters/9b-grpo-r3_core_q9b_p9r2/step200",           # §7.8：9B 策略换 2B 打分模型
+           "RAG9-L1": "adapters/9b-grpo-r3_core_q9b_cof9/step100",            # 第一轮：of9all 当奖励
+           "RAG9-L1-s50": "adapters/9b-grpo-r3_core_q9b_cof9/step50",
+           "RAG9-L1ctl": "adapters/9b-grpo-r3_core_q9b_cr2b/step50",          # 第一轮对照：奖励不换
+           "RAG9-L2": "adapters/9b-grpo-r3_core_q9b_dr2n/step100",            # 第二轮：of9r2nall 当奖励
+           "RAG9-L2-s50": "adapters/9b-grpo-r3_core_q9b_dr2n/step50"}
+Q9B_GEN = {"gen-ops-zero-9b": "adapters/gen-ops-zero-9b/adapter",
+           "gen-ops-s1-9b": "adapters/gen-ops-grpo-s1c9b/step100", "gen-ops-s2-9b": "adapters/gen-ops-grpo-s2c9b/step100",
+           "gen-ops-s3-9b": "adapters/gen-ops-grpo-s3c9/step100", "gen-ops-s4-9b": "adapters/gen-ops-grpo-s4c9/step100",
+           "gen-ops-r2s3-9b": "adapters/gen-ops-grpo-s3r2/step100", "gen-ops-r2s4-9b": "adapters/gen-ops-grpo-s4r2/step100"}
+Q9B_EVAL_RAG = ["loop2_q9b_p9r9", "loop2_q9b_p9r2", "loop2_q9b_cof9", "loop2_q9b_cr2b", "loop2_q9b_dr2n"]
+
+
+def entries_q9b() -> list[tuple[str, str, str]]:
+    e = []
+    for c in Q9B_RM:
+        e.append(("data/q9b", C + f"outputs/rt/rm/{c}", f"{c}：train / calib / test + eval/report.json（含校准温度）"))
+        e.append(("models/q9b", f"adapters/{c}-9b/adapter", f"LoRA：{c}"))
+    for f in ("rag_sft_train.jsonl", "rag_sft_holdout.jsonl"):
+        e.append(("data/q9b", C + f"outputs/rt/core_9b/{f}", "9B RAG 的 SFT 数据"))
+    for d in ("of9", "of9r2"):
+        e.append(("data/q9b", C + f"outputs/rt/ops_fill/{d}", f"全 9B 闭环补进 critic 的盲区样本（{d}）"))
+    for r in Q9B_EVAL_RAG:
+        e.append(("data/q9b", C + f"outputs/rt/core/{r}/eval", f"9B RAG {r}：三套验收原文上的生成 + 9B 金标打分"))
+        for f in ("log.jsonl", "quick_eval.jsonl"):
+            e.append(("data/q9b", C + f"outputs/rt/core/{r}/run/{f}", f"9B RAG {r}：GRPO 逐步训练日志"))
+    e.append(("data/q9b", C + "outputs/rt/core/loop2_prompts_rag-sft-core_9b", "9B 闭环 GRPO 原文池 + 起点参考回答"))
+    for s in ("s1c9b", "s2c9b", "s3c9", "s4c9", "s3r2", "s4r2"):
+        e.append(("data/q9b", C + f"outputs/rt/gen_ops_grpo/{s}", f"9B 错误生成器 GRPO {s}：逐步日志 / 配置"))
+        e.append(("data/q9b", C + f"outputs/rt/core/samples_ops_ev_{s}_rm9.jsonl", f"9B 错误生成器 {s}：留出采样 + 9B 把关打分"))
+    e.append(("data/q9b", C + "outputs/rt/core/samples_ops_ev_base9_rm9.jsonl", "9B 基座 + 卡片提示词：留出采样 + 9B 把关打分"))
+    for k, v in Q9B_RAG.items():
+        e.append(("models/q9b", v, f"LoRA：{k}"))
+    for k, v in Q9B_GEN.items():
+        e.append(("models/q9b", v, f"LoRA：错误生成器 {k}"))
+    return e
+
+
+# ---------------- 第二批：客服 Agent，单独的仓库 ----------------
+CS = C + "outputs/rt/cs/"
+APIGEN_EXCLUDE = ("outputs/rt/cs/sft_data", "outputs/rt/cs/apigen_tasks", "external_data/agent/apigen-mt-5k")   # 整个目录不转发
+AGENT_MODELS = {   # 发布名 → 共享盘路径
+    "agent-critic": {"cs-critic-step-v1": "adapters/cs-critic-step-9b", "cs-critic-step-v2": "adapters/cs-critic-step-v2-9b",
+                     "cs-critic-step-v2lm": "adapters/cs-critic-step-v2lm-9b", "cs-critic-step-v3": "adapters/cs-critic-step-v3-9b",
+                     "cs-critic-step-v4": "adapters/cs-critic-step-v4-9b", "cs-critic-step-v4lm": "ckpt_bak/cs-critic-step-v4lm",
+                     "cs-critic-step-v5lm": "ckpt_bak/cs-critic-step-v5lm", "cs-critic-outcome": "adapters/cs-critic-outcome-9b"},
+    "agent-rm": {"cssev__v1": "adapters/cssev__v1-9b/adapter", "csnat2__v1": "adapters/csnat2__v1-9b/adapter", "csopm__v1": "adapters/csopm__v1-9b/adapter",
+                 "csdiv__v1": "adapters/csdiv__v1-9b/adapter", "csnat__v1": "adapters/csnat__v1-9b/adapter"},
+    "agent-gen": {"cs-gen-cs2": "adapters/gen-cs-grpo-cs2/step49", "cs-gen-cs4": "adapters/gen-cs-grpo-cs4/step100", "cs-gen-cs6": "adapters/gen-cs-grpo-cs6/step150"},
+    "agent-policy": {"cs-policy-sft": "adapters/cs-sft-B-9b", "cs-policy-grpo1": "adapters/cs_grpo_lr1e5-9b", "cs-policy-grpo1-v30": "adapters/cs_grpo_lr1e5-v30-9b",
+                     "cs-policy-v5b": "adapters/cs_grpo_v5b-9b", "cs-policy-v5b-v20": "adapters/cs_grpo_v5b-v20-9b", "cs-policy-v5b-v40": "adapters/cs_grpo_v5b-v40-9b",
+                     "cs-policy-v5c": "adapters/cs_grpo_v5c-9b", "cs-policy-v5c-v80": "adapters/cs_grpo_v5c-v80-9b"},
+}
+
+
+def entries_agent() -> list[tuple[str, str, str]]:
+    e = []
+    ev = ["base_q9b", "sftB_q9b", "cs_grpo_lr1e5_final_q9b", "cs_grpo_lr1e5_v30_q9b", "cs_grpo_v5b_v20_q9b", "cs_grpo_v5b_v40_q9b",
+          "cs_grpo_v5b_final_q9b", "cs_grpo_v5c_v80_q9b", "cs_grpo_v5c_final_q9b"]
+    for d in ev:
+        e.append(("data/agent-eval", CS + d, f"τ² 零售测试集 40 任务 × 4 次：{d} 的完整轨迹和结果"))
+    for d, desc in (("grpo_eval", "策略评测汇总（规则违规、配对比较）"), ("blind", "留出任务的自然轨迹 + 步骤标签（critic 评测集）"),
+                    ("claude_arb", "Claude 仲裁的留出轨迹（评测参考，不进训练）"), ("relabel/eval50", "Claude 按新规范盲标的 50 条（评测参考）"),
+                    ("relabel/card/gen_cs6/eval5", "v2lm / v4lm / v5lm 验收：自然留出、合成留出、痕迹检验、误报率对齐映射、奖励空跑")):
+        e.append(("data/agent-eval", CS + d, desc))
+    for d, desc in (("sample_r0", "训练任务上的采样轨迹（9B 原版 / SFT 版）和第一版步骤标签"), ("critic_step", "过程 critic v1 的训练 / 评测数据"),
+                    ("critic_outcome", "结果模型的训练 / 评测数据"), ("relabel", "按新规范的 9B 重标、各版过程 critic 的步骤标签（steps_cls_v2–v5）")):
+        e.append(("data/agent-label", CS + d, desc))
+    for d, desc in (("gen", "错误生成器：提示、留出采样、重打分"), ("gen_label", "错误生成器样本的 Claude 标注（三个打分模型的训练来源）"),
+                    ("div", "多样性分类器的 Claude 标注和评测"), ("gen_grpo", "错误生成器 GRPO：逐步日志、配置、训练采样")):
+        e.append(("data/agent-synth", CS + d, desc))
+    for r in ("csstep__v1", "cssev__v1", "csnat2__v1", "csopm__v1", "csdiv__v1", "csnat__v1"):
+        e.append(("data/agent-synth", C + f"outputs/rt/rm/{r}", f"{r}：train / calib / test + eval/report.json"))
+    for g, ms in AGENT_MODELS.items():
+        for k, v in ms.items():
+            e.append(("models/" + g, v, f"LoRA：{k}"))
+    return e
+
+
+AGENT_NAMES = {v: k for ms in AGENT_MODELS.values() for k, v in ms.items()}
+RELEASES = {
+    "core": {"data_repo": "liao11/claim-critic-data", "model_repo": "liao11/claim-critic-models", "entries": entries,
+             "data_tar": {"data/eval": "eval", "data/core": "core", "data/synth": "synth", "data/rm": "rm"},
+             "model_tar": {"models/critic": "critic", "models/rag": "rag", "models/gen": "gen", "models/rm": "rm"}},
+    "q9b": {"data_repo": "liao11/claim-critic-data", "model_repo": "liao11/claim-critic-models", "entries": entries_q9b,
+            "data_tar": {"data/q9b": "q9b"}, "model_tar": {"models/q9b": "q9b"}},
+    "agent": {"data_repo": "liao11/claim-critic-agent-data", "model_repo": "liao11/claim-critic-agent-models", "entries": entries_agent,
+              "data_tar": {"data/agent-eval": "eval", "data/agent-label": "label", "data/agent-synth": "synth"},
+              "model_tar": {"models/agent-critic": "critic", "models/agent-rm": "rm", "models/agent-gen": "gen", "models/agent-policy": "policy"},
+              "drop_apigen": True},
+}
+
+
+def find(rel: str, roots: list[str]) -> Path | None:
+    """按顺序在几个根目录里找（共享盘优先；没同步到共享盘的结果可能还在某台机器的本地盘上）。"""
+    for r in roots:
+        for q in (rel, rel.removeprefix(C)):   # 根目录可以是共享盘（含 code/critic_model/），也可以直接是仓库目录
+            p = Path(r) / q
+            if p.exists():
+                return p
+    return None
+
+
 def size(p: Path) -> int:
     return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.is_dir() else p.stat().st_size
 
@@ -86,17 +200,20 @@ def size(p: Path) -> int:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--fs", default="/root/autodl-fs")
-    ap.add_argument("--out", default="/root/autodl-tmp/release_inventory.json")
+    ap.add_argument("--roots", nargs="*", default=[], help="共享盘之外再找的根目录（如 /root/autodl-tmp，C 前缀之前的部分）")
+    ap.add_argument("--release", choices=sorted(RELEASES), default="core")
+    ap.add_argument("--out", default="")
     a = ap.parse_args()
+    roots = [a.fs] + a.roots
     out, tot = [], {}
-    for g, rel, desc in entries():
-        p = Path(a.fs) / rel
-        ok = p.exists()
+    for g, rel, desc in RELEASES[a.release]["entries"]():
+        p = find(rel, roots)
+        ok = p is not None
         sz = size(p) if ok else 0
-        out.append({"group": g, "path": rel, "desc": desc, "exists": ok, "bytes": sz})
+        out.append({"group": g, "path": rel, "desc": desc, "exists": ok, "found_in": str(p) if ok else "", "bytes": sz})
         t = tot.setdefault(g, [0, 0, 0])
         t[0] += 1; t[1] += ok; t[2] += sz
-    Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    Path(a.out or f"/root/autodl-tmp/release_inventory_{a.release}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     for g, (n, k, sz) in sorted(tot.items()):
         print(f"{g:14s} {k}/{n} 个存在  {sz / 2**20:9.1f} MB")
     print("MISSING:")

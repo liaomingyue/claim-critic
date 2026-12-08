@@ -85,6 +85,9 @@ def card(m: dict, dfl: dict, root: Path) -> dict:
     elif meth == "gen_grpo":
         c.update({k: m[k] for k in ("init", "steps", "reward", "command") if k in m})
         c["retrain"] = m["command"]
+    else:   # 其他训练方式（客服的步骤 critic / 结果模型 / 策略 GRPO 等）：登记表里写什么就展示什么
+        c.update({k: m[k] for k in ("method_label", "data", "data_from", "init", "steps", "config", "trainer", "reward", "head", "output", "license_note") if k in m})
+        c["retrain"] = m.get("retrain", "")
     return c
 
 
@@ -125,6 +128,13 @@ def md_section(c: dict) -> str:
         row("起点", c["init"])
         row("训练", f"{c['steps']} 步")
         row("奖励", c["reward"])
+    else:
+        if c.get("data"):
+            row("训练数据", "、".join(f"`{x}`" for x in c["data"]))
+        for k, name in (("data_from", "数据怎么来的"), ("init", "起点"), ("head", "读出方式"), ("config", "训练配置"), ("trainer", "训练"),
+                        ("steps", "步数"), ("reward", "奖励"), ("output", "输出"), ("license_note", "许可提示")):
+            if c.get(k) not in (None, ""):
+                row(name, c[k])
     if c.get("retrain"):
         L += ["", "重训：", "", "```bash", c["retrain"], "```"]
     return "\n".join(L) + "\n"
@@ -140,14 +150,15 @@ def main() -> None:
     reg = yaml.safe_load(open(a.registry, encoding="utf-8"))
     cards = [card(m, reg["defaults"], Path(a.data_root)) for m in reg["models"]]
 
-    md = ["# 模型清单：每个模型的训练数据和训练配置", "",
-          "本页由 `python -m scripts.model_cards` 从 `configs/release_models.yaml` 和发布数据里的 `meta.json` / `eval/report.json` 生成，不要手改。",
-          "下载：[数据集](https://huggingface.co/datasets/liao11/claim-critic-data)、[模型](https://huggingface.co/liao11/claim-critic-models)；发布包和复现方法见 [RELEASE.md](RELEASE.md)。所有模型都只发 LoRA。「对应结论」里的表号指 [tech_share_details.md](tech_share_details.md) 的表 1–9。", "",
-          "共同约定：",
-          "- 打分模型（critic / sev / RM2 / 满意度 / 拒答）是\"单字母选项\"格式：模型只输出一个字母，取 logprob 当概率，再用校准集拟合一个全局温度；",
-          "- 所有打分模型共用一份超参（`configs/rt/rm_mc.yaml`），区别只在训练数据；",
-          "- 种子固定（seed 0、`PYTHONHASHSEED=0`）；RAG 和生成器的 GRPO 用 vLLM 采样，有少量非确定性。", "",
-          "## 总表", "", "| 模型 | 类别 | 训练方式 | 起点 / 训练数据 | 对应结论 |", "|---|---|---|---|---|"]
+    head_lines = reg.get("header") or [
+        "# 模型清单：每个模型的训练数据和训练配置", "",
+        "本页由 `python -m scripts.model_cards` 从 `configs/release_models.yaml` 和发布数据里的 `meta.json` / `eval/report.json` 生成，不要手改。",
+        "下载：[数据集](https://huggingface.co/datasets/liao11/claim-critic-data)、[模型](https://huggingface.co/liao11/claim-critic-models)；发布包和复现方法见 [RELEASE.md](RELEASE.md)。所有模型都只发 LoRA。「对应结论」里的表号指 [tech_share_details.md](tech_share_details.md) 的表 1–9（2B）和表 11–14（全 9B 闭环）。", "",
+        "共同约定：",
+        "- 打分模型（critic / sev / RM2 / 满意度 / 拒答）是\"单字母选项\"格式：模型只输出一个字母，取 logprob 当概率，再用校准集拟合一个全局温度；",
+        "- 2B 打分模型共用一份超参（`configs/rt/rm_mc.yaml`），9B 用 `configs/rt/rm_9b.yaml`，区别只在训练数据；",
+        "- 种子固定（seed 0、`PYTHONHASHSEED=0`）；RAG 和生成器的 GRPO 用 vLLM 采样，有少量非确定性。", ""]
+    md = list(head_lines) + ["## 总表", "", "| 模型 | 类别 | 训练方式 | 起点 / 训练数据 | 对应结论 |", "|---|---|---|---|---|"]
     meth_name = {"option_rm": "选项 SFT", "sft": "SFT", "rag_grpo": "GRPO（R3 奖励）", "gen_grpo": "GRPO"}
     for c in cards:
         if c["method"] == "option_rm":
@@ -157,10 +168,13 @@ def main() -> None:
             src = "、".join(f"`{x}`" for x in c["data"])
         elif c["method"] == "rag_grpo":
             src = f"起点 {c['init']}；critic `{c['critic']}`；{c['steps']} 步"
-        else:
+        elif c["method"] == "gen_grpo":
             src = f"起点 {c['init']}；{c['steps']} 步"
-        md.append(f"| {c['name']} | {c['group']} | {meth_name[c['method']]} | {src} | {c['used_in']} |")
-    for g, title in GROUP.items():
+        else:
+            src = "；".join(x for x in ("、".join(f"`{d}`" for d in c.get("data", [])), f"起点 {c['init']}" if c.get("init") else "",
+                                       f"{c['steps']} 步" if c.get("steps") else "") if x)
+        md.append(f"| {c['name']} | {c['group']} | {meth_name.get(c['method'], c.get('method_label', c['method']))} | {src} | {c['used_in']} |")
+    for g, title in (reg.get("groups") or GROUP).items():
         md += ["", f"## {title}", ""]
         md += [md_section(c) for c in cards if c["group"] == g]
     Path(a.out_md).write_text("\n".join(md), encoding="utf-8", newline="\n")

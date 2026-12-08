@@ -1,6 +1,11 @@
 """开源发布打包：按 release_inventory 的清单，在 GPU 机上把数据和模型打成 tar，并写 MANIFEST.json（逐文件 SHA-256）。
 
-  python -m scripts.release_pack [--fs /root/autodl-fs] [--out /root/autodl-tmp/release]
+  python -m scripts.release_pack [--release core|q9b|agent] [--fs /root/autodl-fs] [--roots /root/autodl-tmp/critic_model] [--out /root/autodl-tmp/release]
+  第二批追加到已有仓库时（q9b）：--merge_manifest <已发布的 MANIFEST.json>，新清单 = 旧清单 + 这次的包
+
+  agent：APIGen-MT（CC-BY-NC-4.0）不转发：APIGEN_EXCLUDE 里的目录整个跳过；其余 .jsonl / .jsonl.gz 逐行去掉含 "apigen" 的行
+  （task_id / episode_id / split 带 apigen 前缀的都是从 APIGen-MT 对话改出来的），清单里记下每个文件去掉了多少行。
+  非 core 的模型目录跳过中间检查点（epoch1/ epoch2/ 等），只发最终权重。
 
 产出（--out 下）：
   claim-critic-data/{eval,core,synth,rm,ragtruth}.tar.gz   成员路径 = 仓库相对路径（outputs/...、external_data/...），在仓库根目录解压即可
@@ -13,17 +18,17 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
+import shutil
 import tarfile
 from pathlib import Path
 
-from scripts.release_inventory import entries
+from scripts.release_inventory import AGENT_NAMES, APIGEN_EXCLUDE, C, RELEASES, find
 
-C = "code/critic_model/"
-DATA_TAR = {"data/eval": "eval", "data/core": "core", "data/synth": "synth", "data/rm": "rm"}
-MODEL_TAR = {"models/critic": "critic", "models/rag": "rag", "models/gen": "gen", "models/rm": "rm"}
 SKIP_NAMES = {"labels_raw.jsonl"}   # Claude 原始返回（已解析进 labels.jsonl）
+MODEL_SKIP_DIRS = {"epoch1", "epoch2", "epoch3", "optimizer", "trainer_state"}   # 中间检查点，非 core 的发布不带
 
 
 def is_rtpp(p: Path) -> bool:
@@ -41,6 +46,8 @@ def is_rtpp(p: Path) -> bool:
 
 def model_name(rel: str) -> str:
     """共享盘路径 → 发布后的 adapters/<名字>。"""
+    if rel in AGENT_NAMES:
+        return f"adapters/{AGENT_NAMES[rel]}"
     if rel.startswith("adapters/"):
         parts = rel.split("/")
         name = parts[1].removesuffix("-mc").removesuffix("-9b")
@@ -61,24 +68,60 @@ def sha(p: Path) -> str:
     return h.hexdigest()
 
 
+def drop_row(line: bytes) -> bool:
+    """APIGen-MT 派生的行：task_id / episode_id / split / 来源字段里带 apigen。"""
+    return b"apigen" in line.lower()
+
+
+def apigen_excluded(arc: str) -> bool:
+    return any(arc == x or arc.startswith(x + "/") for x in APIGEN_EXCLUDE)
+
+
+def filter_rows(src: Path, dst: Path) -> tuple[int, int]:
+    """逐行去掉 APIGen 派生的行，写到 dst；返回 (保留, 去掉)。"""
+    op = gzip.open if src.name.endswith(".gz") else open
+    keep = drop = 0
+    with op(src, "rb") as fi, op(dst, "wb") as fo:
+        for line in fi:
+            if drop_row(line):
+                drop += 1
+            else:
+                fo.write(line)
+                keep += 1
+    return keep, drop
+
+
+def merge_manifest(old: dict, new_files: list, new_tars: dict, skipped: list) -> dict:
+    """追加发布：旧清单里不是这次重打的包原样保留，这次的包整体替换。"""
+    files = [f for f in old.get("files", []) if f["tar"] not in new_tars] + new_files
+    tars = {k: v for k, v in old.get("tars", {}).items() if k not in new_tars}
+    tars.update(new_tars)
+    return {"files": files, "tars": tars, "skipped": old.get("skipped", []) + skipped}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--release", choices=sorted(RELEASES), default="core")
     ap.add_argument("--fs", default="/root/autodl-fs")
+    ap.add_argument("--roots", nargs="*", default=[], help="共享盘之外再找的根目录（可以直接是仓库目录）")
     ap.add_argument("--out", default="/root/autodl-tmp/release")
+    ap.add_argument("--merge_manifest", default="", help="已发布的 MANIFEST.json：追加发布时和这次的合并")
     ap.add_argument("--cards", default="", help="scripts.model_cards --cards_dir 的输出：每个模型的 README.md + training.json，替换 PEFT 自带的空模板")
     a = ap.parse_args()
-    fs, out = Path(a.fs), Path(a.out)
-    (out / "claim-critic-data").mkdir(parents=True, exist_ok=True)
-    (out / "claim-critic-models").mkdir(parents=True, exist_ok=True)
+    R = RELEASES[a.release]
+    fs, out, roots = Path(a.fs), Path(a.out), [a.fs] + a.roots
+    ddir, mdir = R["data_repo"].split("/")[1], R["model_repo"].split("/")[1]
+    (out / ddir).mkdir(parents=True, exist_ok=True)
+    (out / mdir).mkdir(parents=True, exist_ok=True)
+    tmp = out / "_filtered"
     tars, manifest, skipped = {}, [], []
+    apigen = R.get("drop_apigen", False)
 
     def tar_for(group: str) -> tuple[tarfile.TarFile, str]:
-        if group in DATA_TAR:
-            name = f"claim-critic-data/{DATA_TAR[group]}.tar.gz"
-            mode = "w:gz"
+        if group in R["data_tar"]:
+            name, mode = f"{ddir}/{R['data_tar'][group]}.tar.gz", "w:gz"
         else:
-            name = f"claim-critic-models/{MODEL_TAR[group]}.tar"
-            mode = "w"
+            name, mode = f"{mdir}/{R['model_tar'][group]}.tar", "w"
         if name not in tars:
             tars[name] = tarfile.open(out / name, mode)
         return tars[name], name
@@ -87,16 +130,36 @@ def main() -> None:
         files = sorted(f for f in src.rglob("*") if f.is_file()) if src.is_dir() else [src]
         t, tname = tar_for(group)
         for f in files:
-            if f.name in SKIP_NAMES or is_rtpp(f) or (group.startswith("models/") and a.cards and f.name == "README.md"):
+            member = arc if not src.is_dir() else f"{arc}/{f.relative_to(src).as_posix()}"
+            rel_parts = set(f.relative_to(src).parts[:-1]) if src.is_dir() else set()
+            if f.name in SKIP_NAMES or is_rtpp(f) or (group.startswith("models/") and a.cards and f.name == "README.md") \
+                    or (a.release != "core" and group.startswith("models/") and rel_parts & MODEL_SKIP_DIRS) \
+                    or (apigen and apigen_excluded(member)):
                 skipped.append(str(f))
                 continue
-            member = arc if not src.is_dir() else f"{arc}/{f.relative_to(src).as_posix()}"
+            rec = {"tar": tname, "path": member, "group": group, "desc": desc}
+            if apigen and (f.name.endswith(".jsonl") or f.name.endswith(".jsonl.gz")):
+                tmp.mkdir(parents=True, exist_ok=True)
+                g = tmp / f.name
+                keep, drop = filter_rows(f, g)
+                if not drop:
+                    g.unlink()
+                else:
+                    rec["dropped_apigen_rows"] = drop
+                    if keep == 0:
+                        skipped.append(f"APIGEN-ONLY {f}")
+                        g.unlink()
+                        continue
+                    f = g
             t.add(f, arcname=member)
-            manifest.append({"tar": tname, "path": member, "bytes": f.stat().st_size, "sha256": sha(f), "group": group, "desc": desc})
+            rec.update({"bytes": f.stat().st_size, "sha256": sha(f)})
+            manifest.append(rec)
+            if f.parent == tmp:
+                f.unlink()
 
-    for group, rel, desc in entries():
-        src = fs / rel
-        if not src.exists():
+    for group, rel, desc in R["entries"]():
+        src = find(rel, roots)
+        if src is None:
             skipped.append(f"MISSING {rel}")
             continue
         if group.startswith("data/"):
@@ -107,9 +170,9 @@ def main() -> None:
             if card and (card / "README.md").exists():   # 每个模型的训练数据 / 配置说明（docs/MODELS.md 同源）
                 for f in ("README.md", "training.json"):
                     add(group, card / f, f"{model_name(rel)}/{f}", "模型说明：训练数据和训练配置")
-    # RAGTruth 原件（MIT）
+    # RAGTruth 原件（MIT）：只在第一批
     rt = fs / C / "external_data/ragtruth"
-    if rt.exists():
+    if a.release == "core" and rt.exists():
         tars["claim-critic-data/ragtruth.tar.gz"] = tarfile.open(out / "claim-critic-data/ragtruth.tar.gz", "w:gz")
         for f in sorted(x for x in rt.rglob("*") if x.is_file()):
             arc = "external_data/ragtruth/" + f.relative_to(rt).as_posix()
@@ -118,12 +181,16 @@ def main() -> None:
                              "group": "data/ragtruth", "desc": "RAGTruth 原件（github.com/ParticleMedia/RAGTruth，MIT）"})
     for t in tars.values():
         t.close()
+    shutil.rmtree(tmp, ignore_errors=True)
     sizes = {k: (out / k).stat().st_size for k in tars}
-    (out / "MANIFEST.json").write_text(json.dumps({"files": manifest, "tars": sizes, "skipped": skipped}, ensure_ascii=False, indent=1), encoding="utf-8")
+    man = {"files": manifest, "tars": sizes, "skipped": skipped}
+    if a.merge_manifest:
+        man = merge_manifest(json.loads(Path(a.merge_manifest).read_text(encoding="utf-8")), manifest, sizes, skipped)
+    (out / "MANIFEST.json").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
     for k, v in sorted(sizes.items()):
-        print(f"{k:42s} {v / 2**20:9.1f} MB")
-    print("files", len(manifest), "skipped", len(skipped))
-    for s in skipped[:30]:
+        print(f"{k:48s} {v / 2**20:9.1f} MB")
+    print("files", len(manifest), "skipped", len(skipped), "apigen rows dropped", sum(f.get("dropped_apigen_rows", 0) for f in manifest))
+    for s in skipped[:40]:
         print("  skip", s)
 
 
