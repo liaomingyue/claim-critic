@@ -2,7 +2,7 @@
 
 **逐句检测、强化学习与盲区闭环**
 
-代码、数据和模型全部开源：[数据集](https://huggingface.co/datasets/liao11/claim-critic-data) · [模型（40 个 LoRA）](https://huggingface.co/liao11/claim-critic-models) · [发布与复现说明](docs/RELEASE.md)
+代码全部开源。已发布的数据和模型覆盖 2B 的 RAG 主线（技术分享详细版表 1–9）：[数据集](https://huggingface.co/datasets/liao11/claim-critic-data) · [模型（40 个 LoRA）](https://huggingface.co/liao11/claim-critic-models) · [发布与复现说明](docs/RELEASE.md)。全 9B 闭环和客服 Agent 的数据和模型还没有发布，正在整理第二批。
 
 **目标：** 让 RAG 模型的回答句句有原文依据。
 
@@ -73,7 +73,7 @@
 | 9B 对照：同一套方法换到 Qwen3.5-9B | ✅ 9B critic 静态显然错 AUC 0.948（2B 0.843）；9B SFT → GRPO 200 步含明显错 15.3% → 3.2%；2B 整套方案和它打平，Claude 口径细微错更少；2B 起点只把奖励换成 9B 打分模型，和 2B 打分打平（9.2% vs 9.8%），更准的奖励没带来提升；9B 起点换成 2B 打分模型，和 9B 打分也打平（3.7% vs 3.2%）。多机训练见 [docs/distributed.md](docs/distributed.md) |
 | 全 9B 闭环：第一轮 | ✅ **有效**：错误合成、critic、RAG 全换成 9B。盲区产出 3.0% → 7.8%；新 critic 当奖励，含任意错 9.6% → 5.5%，比同步数对照少 3.5 个点（显著）；Claude 盲标方向一致，不显著 |
 | 全 9B 闭环：第二轮 | ⚪ 收益递减：用 Claude 标签校正把关模型后，生成器盲区产出相对 +38%；但 critic 持平，RAG 含任意错 5.5% → 5.0%，不显著，Claude 两批独立盲标方向一致，也不显著。下一步要先打破 critic 的饱和（近义偏移、绑定层） |
-| 开源与复现 | ✅ 数据、40 个 LoRA、每个模型的训练数据和配置已整理；在全新的 GPU 服务器上只用发布内容独立复现过：不用 GPU 重算全部对比逐位一致，critic 重新打分结论全部成立，RAG 重训复现了核心对照的方向（明显错上仍显著，效应从 3.2 缩小到 2.0 个点）。见 [docs/RELEASE.md](docs/RELEASE.md) |
+| 开源与复现 | 🔄 第一批（2B RAG 主线）已发布：数据、40 个 LoRA、每个模型的训练数据和配置；全 9B 闭环和客服 Agent 待第二批发布。第一批在全新的 GPU 服务器上只用发布内容独立复现过：不用 GPU 重算全部对比逐位一致，critic 重新打分结论全部成立，RAG 重训复现了核心对照的方向（明显错上仍显著，效应从 3.2 缩小到 2.0 个点）。见 [docs/RELEASE.md](docs/RELEASE.md) |
 
 ## 还缺什么、还没验证什么
 
@@ -272,7 +272,7 @@ PYTHONHASHSEED=0 python -m pytest -q        # 单测，不需要 GPU、不调用
 pip install -r requirements-gpu.txt         # GPU 端（训练 / vLLM），版本同训练机
 ```
 
-三个复现层级（L0 只看结果 / L1 从逐句打分重算 / L2 完整闭环）、公开的数据和模型（Hugging Face：[数据集](https://huggingface.co/datasets/liao11/claim-critic-data)、[模型](https://huggingface.co/liao11/claim-critic-models)）及许可说明，见 [docs/RELEASE.md](docs/RELEASE.md)。代码许可证：Apache-2.0。每个模型（40 个 LoRA）的训练数据和训练配置见 [docs/MODELS.md](docs/MODELS.md)。
+三个复现层级（L0 只看结果 / L1 从逐句打分重算 / L2 完整闭环）、公开的数据和模型（Hugging Face：[数据集](https://huggingface.co/datasets/liao11/claim-critic-data)、[模型](https://huggingface.co/liao11/claim-critic-models)）及许可说明，见 [docs/RELEASE.md](docs/RELEASE.md)。代码许可证：Apache-2.0。每个模型（40 个 LoRA）的训练数据和训练配置见 [docs/MODELS.md](docs/MODELS.md)。这一批只覆盖 2B 的 RAG 主线；全 9B 闭环和客服 Agent 的数据和模型在整理第二批。
 
 - 全部运行用 `PYTHONHASHSEED=0` + 固定字符串种子，数据构建重跑逐位一致。用 vLLM 的生成和 GRPO 训练做不到逐位一致（GPU 批次和浮点累加顺序的细小差异会被逐步放大），只能保证趋势一致；我们在新服务器上重跑验证过：重新打分同一句平均差 0.005，重训 RAG 数字差约 2 个点，结论方向不变。
 - 数据和模型不进 git，发布在 Hugging Face：`python -m scripts.fetch_release` 下载并校验 SHA-256（见 [docs/RELEASE.md](docs/RELEASE.md)）。

@@ -2,6 +2,8 @@
 
 本页说明公开了哪些数据和模型、它们对应哪个结论，以及怎么从零复现。
 
+> **范围：** 目前发布的是第一批，覆盖 2B 的 RAG 主线（技术分享详细版表 1–9）。全 9B 闭环（表 11–14）和客服 Agent 迁移的数据和模型还没有发布，正在整理第二批，发布后补进本页。
+
 - 数据：[liao11/claim-critic-data](https://huggingface.co/datasets/liao11/claim-critic-data)
 - 模型：[liao11/claim-critic-models](https://huggingface.co/liao11/claim-critic-models)
 - 一行下载并校验：`python -m scripts.fetch_release`（默认就是这两个仓库，按 `MANIFEST.json` 逐文件核对 SHA-256，解压到仓库根目录）

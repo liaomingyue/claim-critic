@@ -290,7 +290,10 @@ RAG 的奖励是这样设计的，每一步对应一个实际会出现的问题�
 
 ## 开源与复现
 
-数据、40 个 LoRA 模型、每个模型的训练配置和复现脚本全部开源（[数据集](https://huggingface.co/datasets/liao11/claim-critic-data)、[模型](https://huggingface.co/liao11/claim-critic-models)）。不需要 GPU 就能重算主要结果表；在全新的 GPU 服务器上只用发布的内容重跑过，结论方向一致。细节见 [RELEASE.md](RELEASE.md)。
+代码全部开源。数据和模型分批发布：
+
+- **第一批（已发布）：** 2B 的 RAG 主线，对应详细版表 1–9。数据、40 个 LoRA、每个模型的训练配置和复现脚本都在 Hugging Face 上（[数据集](https://huggingface.co/datasets/liao11/claim-critic-data)、[模型](https://huggingface.co/liao11/claim-critic-models)）。不需要 GPU 就能重算主要结果表；在全新的 GPU 服务器上只用发布的内容重跑过，结论方向一致。细节见 [RELEASE.md](RELEASE.md)。
+- **第二批（整理中）：** 全 9B 闭环（表 11–14）和客服 Agent 迁移（过程 critic、错误生成器、策略模型及其训练数据）。
 
 ## 还没解决的
 
