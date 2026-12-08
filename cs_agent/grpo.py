@@ -155,11 +155,24 @@ def load_models(a):
         else:
             n_out = torch.load(Path(a.critic_outcome) / "head.pt", map_location="cpu")["weight"].shape[0]
             a.out_classes = {3: ["GOOD", "FLAWED", "FAIL"], 2: ["GOOD", "FLAWED"]}[n_out]
-    for name, d, n in (("cstep", a.critic_step, len(STEP_CLASSES)),) + ((("cout", a.critic_outcome, len(a.out_classes)),) if a.critic_outcome else ()):
-        h = torch.nn.Linear(H, n).cuda().float()
-        h.load_state_dict(torch.load(Path(d) / "head.pt", map_location="cuda"))
-        h.requires_grad_(False)
+    # 过程 critic 的类别清单和读分方式看它的 manifest：线性头（head.pt）或选项版（--head lm：每个客服轮后插问句，读字母 logit）
+    smf = Path(a.critic_step) / "critic_manifest.json"
+    sm = json.loads(smf.read_text()) if smf.exists() else {}
+    step_classes = sm.get("classes") or STEP_CLASSES[:5]
+    for name, d, n in (("cstep", a.critic_step, len(step_classes)),) + ((("cout", a.critic_outcome, len(a.out_classes)),) if a.critic_outcome else ()):
+        if name == "cstep" and sm.get("head") == "lm":
+            from cs_agent.critic import LetterHead, query_ids
+            q, qe, letters = query_ids(tok)
+            h = LetterHead(base, letters[:n])
+            h.query = (q, qe)
+        else:
+            h = torch.nn.Linear(H, n).cuda().float()
+            h.load_state_dict(torch.load(Path(d) / "head.pt", map_location="cuda"))
+            h.requires_grad_(False)
+            h.query = None
         heads[name] = h
+    heads["cstep"].classes = step_classes
+    print(f"CSTEP {a.critic_step} head {'lm' if heads['cstep'].query else 'linear'} classes {step_classes}", flush=True)
     use_policy(model)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.enable_input_require_grads()
@@ -254,6 +267,25 @@ def shared_logprobs(model, prefix, ids: list[int], P: int, pos: list[int], grad:
     return _lp_rows(model, hs[torch.tensor([q - P for q in pos], device="cuda")], torch.tensor([ids[q] for q in pos], device="cuda"), grad)
 
 
+def step_inputs(heads, ids: list[int], pos: list[int]) -> tuple[list[int], list[int]]:
+    """过程 critic 的输入和读出位置：线性头原样；选项版在每个客服轮结尾后插问句（同 critic 训练 / 评测的拼法），读问句结尾。"""
+    q = getattr(heads["cstep"], "query", None)
+    if not q or not pos:
+        return ids, pos
+    from cs_agent.critic import insert_queries
+    sids, where = insert_queries(ids, pos, q[0], q[1])
+    return sids, [where[p] for p in pos]
+
+
+def to_step_classes(heads, ps: list[list[float]]) -> list[list[float]]:
+    """critic 自己的类别顺序 → STEP_CLASSES 顺序（critic 没有的类别记 0，如 5 类 critic 的 HANDOFF）。"""
+    cl = heads["cstep"].classes
+    if list(cl) == list(STEP_CLASSES):
+        return ps
+    ix = [cl.index(c) if c in cl else None for c in STEP_CLASSES]
+    return [[p[i] if i is not None else 0.0 for i in ix] for p in ps]
+
+
 def score_episode(model, heads, ep: dict, cache=None) -> tuple[list[list[float]], list[float]]:
     """cstep：每个客服步骤结尾的 5 类概率；cout：最后一个 token 的 3 类概率。都看全长（不反向，显存够）。"""
     import torch
@@ -261,6 +293,7 @@ def score_episode(model, heads, ep: dict, cache=None) -> tuple[list[list[float]]
     ids = ep["prompt_ids"] + ep["ids"]
     P = len(ep["prompt_ids"])
     pos = [P + t["b"] - 1 for t in ep["turns"]]
+    sids, spos = step_inputs(heads, ids, pos)
     if cache is not None and cache.share_score and ep["prompt_ids"] == cache.pids:
         try:
             return _score_shared(model, heads, ep, cache, ids, P, pos)
@@ -270,8 +303,8 @@ def score_episode(model, heads, ep: dict, cache=None) -> tuple[list[list[float]]
     x = torch.tensor([ids], device="cuda")
     with torch.no_grad():
         model.set_adapter("cstep")
-        h = inner(input_ids=x).last_hidden_state[0]
-        ps = torch.softmax(heads["cstep"](h[torch.tensor(pos, device="cuda")].float()), -1).cpu().tolist() if pos else []
+        h = inner(input_ids=torch.tensor([sids], device="cuda")).last_hidden_state[0]
+        ps = to_step_classes(heads, torch.softmax(heads["cstep"](h[torch.tensor(spos, device="cuda")].float()), -1).cpu().tolist()) if pos else []
         del h
         po = []
         if "cout" in heads:   # 全流程 reward 只做监控（λ = 0 时不进奖励）
@@ -288,8 +321,9 @@ def _score_shared(model, heads, ep, cache, ids, P, pos):
     if True:
         with torch.no_grad():
             model.set_adapter("cstep")
-            hs = shared_hidden(model, cache.frozen_prefix(model, "cstep"), ids[P:])
-            ps = torch.softmax(heads["cstep"](hs[torch.tensor([q - P + 1 for q in pos], device="cuda")].float()), -1).cpu().tolist() if pos else []
+            sids, spos = step_inputs(heads, ids, pos)
+            hs = shared_hidden(model, cache.frozen_prefix(model, "cstep"), sids[P:])
+            ps = to_step_classes(heads, torch.softmax(heads["cstep"](hs[torch.tensor([q - P + 1 for q in spos], device="cuda")].float()), -1).cpu().tolist()) if pos else []
             del hs
             po = []
             if "cout" in heads:

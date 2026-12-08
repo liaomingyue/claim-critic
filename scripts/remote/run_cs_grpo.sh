@@ -13,15 +13,18 @@ source $S/setup_tau2.sh || { log "CS_GRPO FAILED: setup_tau2"; exit 1; }
 source $S/models9b.sh; ensure_9b || { log "CS_GRPO FAILED: 9b copy"; exit 1; }; B9=$A/models/Qwen3.5-9B
 INIT=${INIT:-$FS/adapters/cs-zero-9b}   # 接着训：INIT=上次存下的策略 LoRA，START_STEP=它是第几步
 [ -f $INIT/adapter_model.safetensors ] || { [ -z "${START_STEP:-}" ] && $PY scripts/make_lora_init.py $B9 $INIT >> $LOG 2>&1; } || { log "CS_GRPO FAILED: init lora $INIT"; exit 1; }
-[ -s outputs/rt/cs/critic_step/scores.jsonl ] || { log "CS_GRPO FAILED: missing step critic scores (floor caps)"; exit 1; }
-[ -f $FS/adapters/cs-critic-step-9b/head.pt ] || { log "CS_GRPO FAILED: missing step critic"; exit 1; }
+# 过程 critic：CSTEP（默认线性头的 cs-critic-step-9b；选项版如 $FS/ckpt_bak/cs-critic-step-v5lm 也行，grpo.py 看 manifest 的 head），
+# CAPS = 它在留出集上的打分（cs_agent.critic eval 输出，取 split=test 的 OK 步做底噪上限）
+CSTEP=${CSTEP:-$FS/adapters/cs-critic-step-9b}; CAPS=${CAPS:-outputs/rt/cs/critic_step/scores.jsonl}
+[ -s $CAPS ] || { log "CS_GRPO FAILED: missing step critic scores (floor caps) $CAPS"; exit 1; }
+[ -f $CSTEP/adapter_model.safetensors ] || { log "CS_GRPO FAILED: missing step critic $CSTEP"; exit 1; }
 [ -f $FS/adapters/cs-critic-outcome-9b/head.pt ] || { log "CS_GRPO FAILED: missing outcome critic"; exit 1; }
 OUTRM="--critic_outcome $FS/adapters/cs-critic-outcome-9b"   # 结果模型（三分类第 1 个 epoch，奖励用 GOOD / FAIL 重新归一的 P(正确)）
 URL=${RM_URL:?need RM_URL (inference node)}
 EXTRA=""; [ "${SMOKE:-0}" = 1 ] && { EXTRA="--steps 1 --tasks_per_step 1 --n 2"; O=$A/${RUN}_smoke; }
 log "start $RUN -> $O (policy/user $URL)"
-$PY -u -m cs_agent.grpo --base $B9 --init $INIT --critic_step $FS/adapters/cs-critic-step-9b $OUTRM \
-  --floor_caps outputs/rt/cs/critic_step/scores.jsonl --task_baseline outputs/rt/cs/sample_r0/base9_train.jsonl ${EXTRA_TASKS:+--extra_tasks $EXTRA_TASKS --extra_ratio ${EXTRA_RATIO:-0.5}} ${START_STEP:+--start_step $START_STEP} --policy_url $URL --user_url $URL --user_key "$VLLM_API_KEY" --out $O --steps ${STEPS:-60} --concurrency ${CONC:-16} $EXTRA ${GRPO_ARGS:-} >> $LOG 2>&1 \
+$PY -u -m cs_agent.grpo --base $B9 --init $INIT --critic_step $CSTEP $OUTRM \
+  --floor_caps $CAPS --task_baseline outputs/rt/cs/sample_r0/base9_train.jsonl ${EXTRA_TASKS:+--extra_tasks $EXTRA_TASKS --extra_ratio ${EXTRA_RATIO:-0.5}} ${START_STEP:+--start_step $START_STEP} --policy_url $URL --user_url $URL --user_key "$VLLM_API_KEY" --out $O --steps ${STEPS:-60} --concurrency ${CONC:-16} $EXTRA ${GRPO_ARGS:-} >> $LOG 2>&1 \
   || { log "CS_GRPO FAILED: train"; exit 1; }
 F=$O/final; [ -d $F/policy ] && F=$F/policy
 mkdir -p $FS/runs/$RUN && rsync -a --exclude 'lora/' $O/ $FS/runs/$RUN/ && rsync -a $F/ $FS/adapters/$RUN-9b/
