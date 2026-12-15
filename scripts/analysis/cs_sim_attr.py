@@ -67,18 +67,24 @@ def render(a):
     print("OUT", d)
 
 
-def system_prompt(policy: str) -> str:
-    return SYSTEM + "\n\nThe agent's policy (the agent must follow it; the simulator does not see it):\n<policy>\n" + policy + "\n</policy>"
+# v2：「任务没写清」收窄。v1 把「信息能用工具查到、客服没去查」也判成任务问题（如新地址在客户的另一个订单里、
+#     「颜色和我另一个水杯一样」而那个水杯在历史订单里），客服的错被低估。
+SYSTEM_V2 = SYSTEM.replace('''- "task": the gold actions depend on something the script does not specify (e.g. which payment method, which of several equal options), and both the agent and the simulator acted reasonably.''', '''- "task": the gold actions depend on something that NOBODY in the conversation could know: the script does not specify it AND the agent could not look it up with its tools (e.g. which payment method when the customer has several and the script names none, which of several equally valid options), or the gold actions contradict the policy. Both the agent and the simulator acted reasonably.''').replace(
+    "5. Quote evidence:", "5. If the information the gold actions need could be found with the agent's tools (order details, the customer's other orders, saved addresses, payment methods, attributes of items the customer bought) and the agent did not look it up, or used a guess or the customer's vague words instead, that is an AGENT error, not a task problem. Example: the customer wants an address that is in another of its orders, or a color that matches an item it bought earlier.\n6. Quote evidence:")
+
+
+def system_prompt(policy: str, version: int = 1) -> str:
+    return (SYSTEM_V2 if version == 2 else SYSTEM) + "\n\nThe agent's policy (the agent must follow it; the simulator does not see it):\n<policy>\n" + policy + "\n</policy>"
 
 
 def build(a):
-    """服务器上跑（要 τ² 环境）：sample_r0 两个策略的全部失败轨迹（去掉 gen_length）→ bundle.jsonl（和 claude_arb 同格式）+ policy.txt。"""
+    """服务器上跑（要 τ² 环境）：--dir 下各策略（--pols）在 --split 上的全部失败轨迹（去掉 gen_length）→ bundle.jsonl（和 claude_arb 同格式）+ policy.txt。"""
     import cs_agent  # noqa: F401
     from cs_agent.judge import render as render_ep
     from cs_agent.rollout import load_tasks
     from cs_agent.rules import WRITE
     from tau2.domains.retail.environment import get_environment
-    tasks = {t.id: t for t in load_tasks("train")}
+    tasks = {t.id: t for t in load_tasks(a.split)}
     D = Path(a.dir)
     flags = json.loads((D / "sim_flags.json").read_text()) if (D / "sim_flags.json").exists() else {}
     out = Path(a.out)
@@ -87,7 +93,7 @@ def build(a):
     n = 0
     with open(out / "bundle.jsonl", "w", encoding="utf-8") as f:
         for p in a.pols:
-            for l in open(D / f"{p}_train.jsonl", encoding="utf-8"):
+            for l in open(D / f"{p}_{a.split}.jsonl", encoding="utf-8"):
                 try:
                     ep = json.loads(l)
                 except ValueError:
@@ -130,7 +136,7 @@ def label9b(a):
     from transformers import AutoTokenizer
     d = Path(a.out)
     B = [json.loads(l) for l in open(d / "bundle.jsonl", encoding="utf-8")]
-    sys_ = system_prompt((d / "policy.txt").read_text(encoding="utf-8"))
+    sys_ = system_prompt((d / "policy.txt").read_text(encoding="utf-8"), a.prompt_v)
     outp = d / "label9b.jsonl"
     done = {json.loads(l)["id"] for l in open(outp, encoding="utf-8")} if outp.exists() else set()
     todo = [b for b in B if b["id"] not in done]
@@ -178,7 +184,7 @@ def labelc(a):
     bb = [todo[k:k + a.batch] for k in range(0, len(todo), a.batch)]
     assert len(bb) <= a.max_calls, f"needs {len(bb)} calls > budget {a.max_calls}"
     llm = Paced(LLM(LLMConfig(model=a.claude, provider="claude_cli", effort="high", concurrency=2, max_tokens=8192)), 3.0)
-    sys_ = system_prompt((d / "policy.txt").read_text(encoding="utf-8"))
+    sys_ = system_prompt((d / "policy.txt").read_text(encoding="utf-8"), a.prompt_v)
 
     def run(g):
         o = parse_json_obj(llm.chat_one([{"role": "system", "content": sys_}, {"role": "user", "content": "\n\n".join(body(b, b.get("code_flags") or []) for b in g)}]))
@@ -215,6 +221,8 @@ def main():
     ap.add_argument("--preview", default="outputs/rt/cs/sim_attr/preview")
     ap.add_argument("--dir", default="outputs/rt/cs/sample_r0")
     ap.add_argument("--pols", nargs="+", default=["base9", "sftB"])
+    ap.add_argument("--prompt_v", type=int, default=1, help="归因提示词版本：2 = 收窄「任务没写清」（能用工具查到的算客服的错）")
+    ap.add_argument("--split", default="train", help="build：读 <dir>/<策略>_<split>.jsonl，任务取 τ² 的同名 split")
     ap.add_argument("--out", default="outputs/rt/cs/sim_attr")
     ap.add_argument("--url", default="http://127.0.0.1:8001/v1")
     ap.add_argument("--model", default="base")
