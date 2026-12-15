@@ -1,0 +1,258 @@
+# 第二批发布：客服 Agent（τ²-bench retail）的模型。scripts/model_cards.py --registry configs/release_models_agent.yaml 生成 docs/MODELS_agent.md。
+# 所有模型都是 Qwen/Qwen3.5-9B + LoRA。名字 = 发布包里 adapters/ 下的目录名（scripts/release_inventory.py 的 AGENT_MODELS）。
+# 许可：策略 SFT 的训练数据来自 APIGen-MT-5k（CC-BY-NC-4.0），这份数据和由它派生的样本不在发布包里，只给重建脚本；用到它的模型在 license_note 里注明。
+
+header:
+  - "# 客服 Agent 模型清单：每个模型的训练数据和训练配置"
+  - ""
+  - "本页由 `python -m scripts.model_cards --registry configs/release_models_agent.yaml --out_md docs/MODELS_agent.md` 生成，不要手改。"
+  - "下载：[数据集](https://huggingface.co/datasets/liao11/claim-critic-agent-data)、[模型](https://huggingface.co/liao11/claim-critic-agent-models)；复现方法见 [RELEASE.md](RELEASE.md)。实验过程和结论见 [tech_share_details.md](tech_share_details.md) 的「客服 Agent：迁移验证」一节。"
+  - ""
+  - "共同约定："
+  - "- 全部是 Qwen3.5-9B + LoRA（r 32 / alpha 64），只发 LoRA；环境是 τ²-bench 零售客服（2.0 版），训练任务 74 个、测试任务 40 个；"
+  - "- 过程 critic 一次前向读整条轨迹，在每一步结尾读出类别；线性头版本（v1–v4）另存分类头权重，选项版（lm 头，v2lm / v4lm / v5lm）在每步结尾插查询 token 读字母，可直接挂 vLLM；"
+  - "- APIGen-MT-5k（CC-BY-NC-4.0）原文和派生样本不随包发布：数据包里去掉了这些行，重建方法见 RELEASE.md；"
+  - "- 种子固定（seed 0、`PYTHONHASHSEED=0`）；GRPO 用 vLLM 采样，有少量非确定性。"
+  - ""
+
+groups:
+  agent-critic: 过程 critic 和结果模型
+  agent-rm: 错误生成器的打分模型
+  agent-gen: 错误生成器
+  agent-policy: 客服策略
+
+defaults:
+  base: Qwen/Qwen3.5-9B
+  option_rm: {config: configs/rt/rm_9b.yaml, lora: "r 32 / alpha 64 / all-linear", trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"}
+
+models:
+  # ---------- 过程 critic / 结果模型 ----------
+  - name: cs-critic-step-v1
+    group: agent-critic
+    method: step_critic
+    method_label: 过程 critic（线性头）
+    data: [outputs/rt/cs/sample_r0/steps_cls_v1.jsonl]
+    data_from: 训练任务上自然采样 2,368 条轨迹（原版和 SFT 两个策略各 16 次）；代码规则 + 9B 特权判官标第一个错误和之后每步的纠错状态，合并成 5 类
+    head: 线性分类头，每一步结尾的 token 读 5 类
+    trainer: "按任务划分，13 个任务留作评测；少数类加权"
+    retrain: "TASK=step bash scripts/remote/run_cs_critic.sh"
+    purpose: 第一版过程 critic：给每一步判正常 / 出错 / 出错后继续错 / 纠正 / 尝试纠正
+    used_in: 第一版策略 GRPO 的步骤奖励；盲区地图
+  - name: cs-critic-outcome
+    group: agent-critic
+    method: outcome_critic
+    method_label: 结果模型（线性头）
+    data: [outputs/rt/cs/sample_r0]
+    data_from: 同 cs-critic-step-v1 的轨迹，标签 = 数据库最终状态是否和标准动作一致（加过程有问题的一类）
+    head: 线性分类头，最后一个 token 读出；用时去掉「办成但过程有问题」类，另外两类重新归一成 P(办成)
+    retrain: "TASK=outcome bash scripts/remote/run_cs_critic.sh"
+    purpose: 结果模型：整条轨迹办没办成
+    used_in: 第一版策略 GRPO 和 v5 / v5b 的全局奖励（同一任务内部 AUC 只有 0.56，v5c 起换成数据库比对）
+  - name: cs-critic-step-v2
+    group: agent-critic
+    method: step_critic
+    method_label: 过程 critic（线性头）
+    data: [outputs/rt/cs/relabel/steps_cls_v2.jsonl]
+    data_from: v1 的轨迹按新步骤规范由 9B 重标（数据库结果对、中间犯错又改过来的不算错；清洗用户模拟器给错信息的轨迹）
+    head: 线性分类头，同 v1
+    trainer: 超参和 v1 完全一样
+    retrain: "bash scripts/remote/run_cs_step_critic_v2.sh"
+    purpose: 第二版过程 critic：新标签规范
+    used_in: 错误生成器第一轮的难度目标；v3 / v4 的基线
+  - name: cs-critic-step-v2lm
+    group: agent-critic
+    method: step_critic
+    method_label: 过程 critic（选项版）
+    data: [outputs/rt/cs/relabel/steps_cls_v2.jsonl]
+    head: 每一步结尾插查询 token 读字母选项（A 正常、B 出错……），全局一个温度校准；能挂 vLLM
+    retrain: "bash scripts/remote/run_cs_critic_v4lm.sh（数据换成 steps_cls_v2，其余同 v4lm）"
+    purpose: v2 的数据换选项读出，给生成器 GRPO 在训练时实时打分；Claude 标注留出集上出错步 AUC 0.860
+    used_in: 错误生成器 GRPO 的 critic 难度项；v4lm / v5lm 的基线
+  - name: cs-critic-step-v3
+    group: agent-critic
+    method: step_critic
+    method_label: 过程 critic（线性头）
+    data: [outputs/rt/cs/relabel/steps_cls_v3.jsonl]
+    data_from: v2 的数据（转人工单独成类）+ 规则算子造的盲区样本（I7 / I4 / I2 连同孪生，R7 纠正连同反例）
+    head: 线性分类头
+    retrain: "bash scripts/remote/run_cs_v3prep.sh && bash scripts/remote/run_cs_step_critic_v3.sh"
+    purpose: 规则算子补盲：合成探针上补满，自然错误上不迁移，并学到「被改动过 = 有错」的痕迹
+    used_in: 反例：规则算子造的样本不迁移
+  - name: cs-critic-step-v4
+    group: agent-critic
+    method: step_critic
+    method_label: 过程 critic（线性头）
+    data: [outputs/rt/cs/relabel/steps_cls_v4.jsonl]
+    data_from: v2 的数据 + 错误生成器（cs6 第 150 步）造、v2 漏判的 752 条盲区样本，每条配一个不改的孪生
+    head: 线性分类头
+    retrain: "bash scripts/remote/run_cs_critic_v4lm.sh（线性头版）"
+    purpose: 生成器造的盲区样本：自然留出集上 5% 误报下的召回 0.273 → 0.438（显著）
+    used_in: 生成器补盲的第一个显著结果
+  - name: cs-critic-step-v4lm
+    group: agent-critic
+    method: step_critic
+    method_label: 过程 critic（选项版）
+    data: [outputs/rt/cs/relabel/steps_cls_v4.jsonl]
+    head: 同 v2lm
+    retrain: "bash scripts/remote/run_cs_critic_v4lm.sh"
+    purpose: v4 的数据换选项读出
+    used_in: v5lm 的对照
+  - name: cs-critic-step-v5lm
+    group: agent-critic
+    method: step_critic
+    method_label: 过程 critic（选项版）
+    data: [outputs/rt/cs/relabel/steps_cls_v5.jsonl]
+    data_from: v4 的数据 + 中性改动（同一步做 9B 等义改写或加客套话，标正常），去掉「被改写过 = 有错」的捷径
+    head: 同 v2lm；训练时同组样本共享前缀只算一次（--group_prefix 1），max_len 16384
+    retrain: "bash scripts/remote/run_cs_critic_v5lm.sh"
+    purpose: 当前主力过程 critic：自然留出集上 5% 误报下的召回比 v2lm 高 7.4 个点（单侧 p = 0.032）
+    used_in: 策略 GRPO v5 / v5b / v5c 的步骤奖励
+  # ---------- 错误生成器的打分模型 ----------
+  - name: cssev__v1
+    group: agent-rm
+    method: option_rm
+    data_from: 527 条生成器样本的 Claude 标注（cs_agent/gen_rm.py build）
+    retrain: "bash scripts/remote/run_cs_genrm.sh"
+    purpose: 生成器打分：改出来的这一步是不是真错（60 条测试集 AUC 0.89）
+    used_in: 错误生成器 GRPO 的主奖励（三项几何平均）
+  - name: csnat2__v1
+    group: agent-rm
+    method: option_rm
+    data_from: 同 cssev__v1 的 Claude 标注
+    retrain: "bash scripts/remote/run_cs_genrm.sh"
+    purpose: 生成器打分：这一步自不自然（60 条测试集 AUC 0.96）
+    used_in: 错误生成器 GRPO 的主奖励
+  - name: csopm__v1
+    group: agent-rm
+    method: option_rm
+    data_from: 同 cssev__v1 的 Claude 标注
+    retrain: "bash scripts/remote/run_cs_genrm.sh"
+    purpose: 生成器打分：是不是要求的那张卡的错（60 条测试集 AUC 0.89）
+    used_in: 错误生成器 GRPO 的主奖励
+  - name: csnat__v1
+    group: agent-rm
+    method: option_rm
+    data_from: 真实采样里客服的原话 vs 生成器改过的步骤
+    retrain: "bash scripts/remote/run_cs_genrm.sh（判别器）"
+    purpose: 真假判别器：目标步是客服原话还是事后改的；只作为组内排名项，带容差
+    used_in: 错误生成器 GRPO
+  - name: csdiv__v1
+    group: agent-rm
+    method: option_rm
+    data_from: 生成器合格样本的 Claude 写法标注（写操作、文字形态、错误出现位置等维度）
+    retrain: "python -m cs_agent.gen_div build && RM=csdiv__v1 bash scripts/remote/run_rmtrain.sh"
+    purpose: 多样性分类器：一个模型回答所有写法维度，用来按目标分布软引导写法
+    used_in: 错误生成器 cs4 起的多样性项
+  # ---------- 错误生成器 ----------
+  - name: cs-gen-cs2
+    group: agent-gen
+    method: gen_grpo_cs
+    method_label: GRPO（无 SFT）
+    init: 9B 基座 + 卡片说明和改法提示（B 清零的 LoRA）
+    steps: 49
+    reward: "代码门（实际错误类型 = 要求的卡）× 三个打分模型几何平均（cssev / csnat2 / csopm），判别器 csnat__v1 只进组内排名；lr 2e-5，每步 16 个提示 × 16 条"
+    retrain: "E=cs2 CS_STAGE=1 bash scripts/remote/run_cs_gengrpo9.sh（训练机 JOB，推理机见脚本头）"
+    purpose: 客服错误生成器阶段一（工具层的四张卡 I4 / I7 / I13 / I14）
+    used_in: 错误生成器一节
+  - name: cs-gen-cs4
+    group: agent-gen
+    method: gen_grpo_cs
+    method_label: GRPO
+    init: cs-gen-cs2
+    steps: 100
+    reward: "阶段二：加 critic 难度带（v2lm 的 P 在 0.1–0.5 最高、> 0.9 记 0）、明显错系数、多样性项（csdiv__v1）和判别器护栏；放宽版改法提示（PROMPT_V=2）"
+    retrain: "E=cs4 CS_STAGE=2 PROMPT_V=2 bash scripts/remote/run_cs_gengrpo9.sh"
+    purpose: 客服错误生成器阶段二
+    used_in: 错误生成器一节
+  - name: cs-gen-cs6
+    group: agent-gen
+    method: gen_grpo_cs
+    method_label: GRPO
+    init: cs-gen-cs4
+    steps: 150
+    reward: "同阶段二，多样性改成按最近 256 个合格样本的写法占比软引导（系数夹在 0.7–1.5）"
+    retrain: "E=cs6 bash scripts/remote/run_cs_gengrpo9.sh（参数见 docs/tech_share_details.md 错误生成器一节）"
+    purpose: 批量造盲区样本用的生成器：2,489 条训练提示各采 8 个，挑 v2 漏判的 752 条
+    used_in: v4 / v4lm / v5lm 的合成数据来源
+  # ---------- 客服策略 ----------
+  - name: cs-policy-sft
+    group: agent-policy
+    method: sft_cs
+    method_label: 多轮 SFT
+    data: [outputs/rt/cs/sft_data/sft_B.jsonl（不随包发布，用 scripts 从 APIGen-MT-5k 重建）]
+    data_from: APIGen-MT-5k 零售对话，按结果筛、再按政策规则筛（B 版）
+    trainer: "token 进 token 出，只对策略生成的 token 算损失"
+    retrain: "V=B bash scripts/remote/run_cs_sft.sh"
+    license_note: 训练数据来自 APIGen-MT-5k（CC-BY-NC-4.0），使用这个 LoRA 时请遵守该数据集的非商用条款
+    purpose: SFT 策略：只显著降低了严重违规（−3.1 个点），成功率不显著
+    used_in: 基线表；标签采样的第二个策略
+  - name: cs-policy-grpo1
+    group: agent-policy
+    method: policy_grpo
+    method_label: GRPO
+    init: 9B 原版（B 清零的 LoRA）
+    steps: 60
+    reward: "全局 = 结果模型 P(办成)，严重违规为 0；步骤 = 过程 critic v1 去底噪，权重 0.5；lr 1e-5，每步 8 个任务 × 8 条"
+    retrain: "bash scripts/remote/run_cs_grpo.sh（训练机 JOB，推理机 run_infer_node.sh）"
+    purpose: 第一版策略 GRPO：没有提升（测试集 −1.9 个点，不显著）
+    used_in: 「GRPO 结果：没有提升」
+  - name: cs-policy-grpo1-v30
+    group: agent-policy
+    method: policy_grpo
+    method_label: GRPO
+    init: 9B 原版
+    steps: 30
+    reward: 同 cs-policy-grpo1
+    retrain: 同 cs-policy-grpo1（第 30 步的检查点）
+    purpose: 第一版策略 GRPO 第 30 步
+    used_in: 「GRPO 结果：没有提升」
+  - name: cs-policy-v5b-v20
+    group: agent-policy
+    method: policy_grpo
+    method_label: GRPO
+    init: 9B 原版
+    steps: 20
+    reward: "全局 = 结果模型 P(办成)；步骤 = 过程 critic v5lm（选项版，查询 token 读字母）去底噪，权重 0.5；lr 1e-5"
+    retrain: "bash scripts/remote/run_cs_grpo.sh（critic 换 v5lm，参数见 docs/tech_share_details.md）"
+    purpose: 策略 GRPO v5b 第 20 步
+    used_in: 「策略 GRPO：过程 critic 换成 v5lm」
+  - name: cs-policy-v5b-v40
+    group: agent-policy
+    method: policy_grpo
+    method_label: GRPO
+    init: 9B 原版
+    steps: 40
+    reward: 同 cs-policy-v5b-v20
+    retrain: 同 cs-policy-v5b-v20
+    purpose: 策略 GRPO v5b 第 40 步
+    used_in: 「策略 GRPO：过程 critic 换成 v5lm」
+  - name: cs-policy-v5b
+    group: agent-policy
+    method: policy_grpo
+    method_label: GRPO
+    init: 9B 原版
+    steps: 60
+    reward: 同 cs-policy-v5b-v20
+    retrain: 同 cs-policy-v5b-v20
+    purpose: 策略 GRPO v5b 第 60 步：测试集 +2.5 个点（−5.0, +10.0），不显著
+    used_in: 「策略 GRPO：过程 critic 换成 v5lm」；v5c 的起点
+  - name: cs-policy-v5c-v80
+    group: agent-policy
+    method: policy_grpo
+    method_label: GRPO
+    init: cs-policy-v5b
+    steps: 80
+    reward: "全局 = 数据库最终状态和标准动作重放的比对（环境奖励）；步骤 = v5lm 去底噪，权重 1.5；lr 2e-5"
+    retrain: "bash scripts/remote/run_cs_grpo.sh（从 v5b 第 60 步续训，参数见 docs/tech_share_details.md）"
+    purpose: 策略 GRPO v5c 第 80 步
+    used_in: 「策略 GRPO：过程 critic 换成 v5lm」
+  - name: cs-policy-v5c
+    group: agent-policy
+    method: policy_grpo
+    method_label: GRPO
+    init: cs-policy-v5b
+    steps: 100
+    reward: 同 cs-policy-v5c-v80
+    retrain: 同 cs-policy-v5c-v80
+    purpose: 策略 GRPO v5c 第 100 步
+    used_in: 「策略 GRPO：过程 critic 换成 v5lm」

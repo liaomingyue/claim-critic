@@ -33,6 +33,8 @@ def summarize(rows: list[dict], k: int) -> dict:
                 "avg_steps": round(sum(r["n_steps"] for r in rows) / max(1, len(rows)), 2),
                 "avg_tokens": round(sum(r["n_tokens"] for r in rows) / max(1, len(rows))),
                 "tool_errors_per_ep": round(sum(r.get("n_tool_errors", 0) for r in rows) / max(1, len(rows)), 2),
+                "self_check_per_ep": round(sum(r.get("n_self_check", 0) for r in rows) / max(1, len(rows)), 3),
+                "eps_with_self_check": round(sum(r.get("n_self_check", 0) > 0 for r in rows) / max(1, len(rows)), 4),
                 "transfer_rate": round(sum(any(c["name"] == "transfer_to_human_agents" for t in r["turns"] for c in t["calls"]) for r in rows) / max(1, len(rows)), 4)})
     return out
 
@@ -55,6 +57,12 @@ def main() -> None:
     ap.add_argument("--concurrency", type=int, default=32)
     ap.add_argument("--gen_max_tokens", type=int, default=4096)   # 一轮回复的上限：9B 会把几十个款式逐条列给用户，1024 截断了约一成的对话（实测）
     ap.add_argument("--max_ctx", type=int, default=32000)
+    ap.add_argument("--self_check", action="store_true", help="给策略加 self_check 工具：步骤 critic（选项版）挂在 policy_url 的服务上，名字 --critic_model")
+    ap.add_argument("--critic_temp", type=float, default=1.0, help="critic 的温度（outputs/rt/rm/<名字>/eval/report.json 的 temperature）")
+    ap.add_argument("--auto_write", action="store_true", help="配 --self_check：每次写操作先自动检查、不执行，策略再提一次才执行")
+    ap.add_argument("--auto_threshold", type=float, default=0.5, help="--auto_write：P(出错) 不低于它才拦下")
+    ap.add_argument("--critic_model", default="critic")
+    ap.add_argument("--reason_model", default="base")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     tok = AutoTokenizer.from_pretrained(a.tok)
@@ -77,12 +85,20 @@ def main() -> None:
     # Qwen3.5 经 vLLM 的聊天接口默认开思考，模拟器会把思考过程当成用户发言（实测第一句就是 "Thinking Process: ..."）：显式关掉
     user_args = {"api_base": a.user_url, "api_key": key, "temperature": a.user_temp,
                  "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
+    checker = None
+    if a.self_check:
+        from openai import OpenAI
+        from cs_agent.self_check import Checker
+        from tau2.domains.retail.environment import get_environment
+        checker = Checker(OpenAI(base_url=a.policy_url, api_key="x", timeout=600, max_retries=2), tok, get_environment().policy, temp=a.critic_temp,
+                          critic_model=a.critic_model, reason_model=a.reason_model)
+        print("SELF_CHECK critic", a.critic_model, "T", a.critic_temp, flush=True)
     jobs = [(t, j) for t in tasks for j in range(a.k) if (t.id, j) not in done]
     print(f"EVAL {len(tasks)} tasks x {a.k}, {len(jobs)} to run", flush=True)
 
     def one(tj):
         t, j = tj
-        ep = R.run_episode(tok, t, sample, user_llm=f"openai/{a.user_model}", user_args={**user_args, "seed": j}, gen_max_tokens=a.gen_max_tokens, max_ctx=a.max_ctx)
+        ep = R.run_episode(tok, t, sample, user_llm=f"openai/{a.user_model}", user_args={**user_args, "seed": j}, gen_max_tokens=a.gen_max_tokens, max_ctx=a.max_ctx, checker=checker, auto_write=a.auto_write, auto_threshold=a.auto_threshold)
         ep["trial"] = j
         return ep
     with ThreadPoolExecutor(a.concurrency) as ex, open(out, "a", encoding="utf-8") as f:

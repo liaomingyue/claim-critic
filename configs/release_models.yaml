@@ -327,3 +327,331 @@ models:
     retrain: "python -m train.sft --config configs/rt/sft_gen_v2h3_mc.yaml --mode coldstart"
     purpose: 难样本 SFT 第三轮：原 SFT 数据 + g1 采样里过门槛、critic 0.1–0.5、类型对的样本
     used_in: 表 6；两轮补盲的候选采样
+
+  # ================= 第二批：9B 对照（表 10）和全 9B 闭环（表 11–14），基座 Qwen/Qwen3.5-9B =================
+  # 打分模型的数据目录 outputs/rt/rm/<名字>；训练集多数是 2B 同名版本原样复制（scripts/remote/q9b_task.sh prep），评测报告和温度各写各的。
+  - name: rm1__core_9b
+    group: critic
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0（LoRA 同 2B 版）"
+    retrain: "bash scripts/remote/q9b_task.sh rm rm1__core"
+    purpose: 9B 版第一代 critic：数据和 rm1__core 完全相同，只换基座
+    data_from: 复制 outputs/rt/rm/rm1__core
+    used_in: 表 10（9B RAG GRPO 的奖励）；表 11–14 的起点策略用它训出
+  - name: rm1__core_r2_bfcl_9b
+    group: critic
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0（LoRA 同 2B 版）"
+    retrain: "SRC=rm1__core_r2_bfcl bash scripts/remote/run_crit9b.sh"
+    purpose: 全 9B 闭环的起点 critic：rm1__core_r2_bfcl 的训练集换 9B 底座
+    data_from: 复制 outputs/rt/rm/rm1__core_r2_bfcl
+    used_in: 表 11（第一轮错误合成的难度项和「认不出」口径）；表 12 的基线
+  - name: rm1__core_sp1l_9b
+    group: critic
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0（LoRA 同 2B 版）"
+    retrain: "SRC=rm1__core_sp1l bash scripts/remote/run_crit9b.sh"
+    purpose: 定向补料对照：起点 critic 的数据 + 规则造的说话人错位；用来说明同一份补料 9B 学得会、2B 学不会
+    data_from: 复制 outputs/rt/rm/rm1__core_sp1l（2B 版同名数据）
+    used_in: 全 9B 闭环的动机（experiments.md §8.5：真实说话人错位 58 句 0.781 → 0.884）
+  - name: rm1__core_of9all_9b
+    group: critic
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0（LoRA 同 2B 版）"
+    retrain: "GEN_E=s4c9 RD=of9 bash scripts/remote/run_ops_fill9.sh"
+    purpose: 全 9B 闭环第一轮 critic：起点 critic 的训练集 + 第四段生成器造的 1,181 条盲区样本（三项都过且起点 critic < 0.5，不经 Claude）
+    data_from: rm1__core_r2_bfcl_9b 的训练集 + outputs/rt/ops_fill/of9
+    used_in: 表 12 前两行；表 13 的奖励；第二轮错误合成的 critic
+  - name: rm1__core_of9r2all_9b
+    group: critic
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0（LoRA 同 2B 版）"
+    retrain: "bash scripts/remote/run_ops_fill9.sh（RD=of9r2，第二轮盲区样本配原句）"
+    purpose: 第二轮 critic（配原句版）：第一轮 critic 的数据 + 338 条第二轮盲区样本，每条配同位置原句标忠实；显著变差，没进奖励
+    data_from: rm1__core_of9all_9b 的训练集 + outputs/rt/ops_fill/of9r2
+    used_in: 表 12 第三行
+  - name: rm1__core_of9r2nall_9b
+    group: critic
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0（LoRA 同 2B 版）"
+    retrain: "bash scripts/remote/run_ops_fill9.sh（RD=of9r2，不配原句）"
+    purpose: 第二轮 critic（不配原句版）：第一轮 critic 的数据 + 338 条第二轮盲区样本
+    data_from: rm1__core_of9all_9b 的训练集 + outputs/rt/ops_fill/of9r2
+    used_in: 表 12 第四行；表 14 的奖励
+  - name: sev__v4_9b
+    group: rm
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"
+    retrain: "bash scripts/remote/run_crit9b.sh（把关模型，数据同 2B 的 sev__v4）"
+    purpose: 全 9B 闭环第一轮的「真错和严重度」把关模型
+    data_from: 复制 outputs/rt/rm/sev__v4
+    used_in: 表 11 的「三项都过」；第一轮补盲样本的筛选
+  - name: rm2__v4_9b
+    group: rm
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"
+    retrain: "bash scripts/remote/run_crit9b.sh（把关模型，数据同 2B 的 rm2__v4）"
+    purpose: 全 9B 闭环第一轮的「自然」把关模型
+    data_from: 复制 outputs/rt/rm/rm2__v4
+    used_in: 表 11 的「三项都过」；第一轮补盲样本的筛选
+  - name: opm__v1_9b
+    group: rm
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"
+    retrain: "bash scripts/remote/run_crit9b.sh（把关模型，数据同 2B 的 opm__v1）"
+    purpose: 全 9B 闭环第一轮的「是不是要求的那种操作」把关模型
+    data_from: 复制 outputs/rt/rm/opm__v1
+    used_in: 表 11 的「三项都过」；第一轮补盲样本的筛选
+  - name: rm2__d2_9b
+    group: rm
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"
+    retrain: "bash scripts/remote/run_crit9b.sh（判别器，数据同 2B 的 rm2__d2）"
+    purpose: 判别器：这句是原回答里的还是改出来的；错误合成第二段起的判别器项
+    data_from: 复制 outputs/rt/rm/rm2__d2
+    used_in: 表 11（第二至四段的奖励）
+  - name: sev__v5_9b
+    group: rm
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"
+    retrain: "WHICH=sev bash scripts/remote/run_gate9v5.sh"
+    purpose: 第二轮「真错」把关模型：原配方 + 第一轮 Claude 抽查 578 条 + 训练原文边界样本的 Claude 审核 196 条
+    data_from: scripts/remote/run_gate9v5.sh 建的数据（按原文哈希切分，新标签在测试集里的部分用来和 v4 比）
+    used_in: 第二轮错误合成的把关（experiments.md §8.5 第二轮第 1 步）
+  - name: rm2__v5_9b
+    group: rm
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"
+    retrain: "WHICH=nat bash scripts/remote/run_gate9v5.sh"
+    purpose: 第二轮「自然」把关模型（加 Claude 标签重训）
+    data_from: scripts/remote/run_gate9v5.sh 建的数据
+    used_in: 第二轮错误合成的把关
+  - name: opm__v2_9b
+    group: rm
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"
+    retrain: "WHICH=opm bash scripts/remote/run_gate9v5.sh"
+    purpose: 第二轮「操作一致」把关模型（加 Claude 标签重训）
+    data_from: scripts/remote/run_gate9v5.sh 建的数据
+    used_in: 第二轮错误合成的把关
+  - name: sat_pair__core_9b
+    group: rm
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"
+    retrain: "bash scripts/remote/q9b_task.sh rm sat_pair__core"
+    purpose: 9B 满意度模型（只罚），数据同 sat_pair__core
+    data_from: 复制 outputs/rt/rm/sat_pair__core
+    used_in: 表 10、表 13、表 14 的 RAG 奖励
+  - name: refuse__core_9b
+    group: rm
+    method: option_rm
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/rm_9b.yaml
+    trainer: "2 轮，lr 1e-4 cosine，批 1 × 累积 16，bf16，seed 0"
+    retrain: "bash scripts/remote/q9b_task.sh rm refuse__core"
+    purpose: 9B 拒答模型，数据同 refuse__core
+    data_from: 复制 outputs/rt/rm/refuse__core
+    used_in: 表 10、表 13、表 14 的 RAG 奖励
+  - name: rag-sft-core_9b
+    display: rag-sft-core-9b
+    group: rag
+    method: sft
+    base: Qwen/Qwen3.5-9B
+    config: configs/rt/sft_policy_9b.yaml
+    trainer: "同 rag-sft-core，prompt 按 Qwen 聊天模板重新渲染"
+    data: [outputs/rt/core_9b/rag_sft_train.jsonl]
+    retrain: "bash scripts/remote/q9b_task.sh prep && bash scripts/remote/q9b_task.sh sft_rag"
+    purpose: 9B RAG 监督微调，数据同 rag-sft-core
+    used_in: 表 10（9B 各组的起点）
+  - name: 9b-grpo-r3_core_q9b_p9r9/step200
+    display: RAG9-start
+    group: rag
+    method: grpo_generic
+    method_label: GRPO（R3 奖励）
+    base: Qwen/Qwen3.5-9B
+    init: rag-sft-core-9b
+    steps: 200
+    reward: "R3，同 2B 版；critic rm1__core_9b，满意度 sat_pair__core_9b，拒答 refuse__core_9b"
+    retrain: "bash scripts/remote/q9b_task.sh grpo p9r9"
+    purpose: 9B 策略 + 9B 打分模型的 RAG GRPO 200 步；全 9B 闭环的起点策略
+    used_in: 表 10；表 11–14 的起点
+  - name: 9b-grpo-r3_core_q9b_p9r2/step200
+    display: RAG9-r2b
+    group: rag
+    method: grpo_generic
+    method_label: GRPO（R3 奖励）
+    base: Qwen/Qwen3.5-9B
+    init: rag-sft-core-9b
+    steps: 200
+    reward: "R3，同 2B 版；打分模型换成 2B 的 rm1__core、sat_pair__core、refuse__core"
+    retrain: "bash scripts/remote/q9b_task.sh grpo p9r2"
+    purpose: 对照：9B 策略换 2B 打分模型
+    used_in: 表 10
+  - name: 9b-grpo-r3_core_q9b_cof9/step50
+    display: RAG9-L1-s50
+    group: rag
+    method: grpo_generic
+    method_label: GRPO（R3 奖励）
+    base: Qwen/Qwen3.5-9B
+    init: RAG9-start
+    steps: 50
+    reward: "R3，critic 换成 rm1__core_of9all_9b，其余同 RAG9-start"
+    retrain: "bash scripts/remote/run_q9b_cont.sh（q9b_task.sh grpo_c）"
+    purpose: 第一轮 RAG 第 50 步（和对照组同步数比较）
+    used_in: 表 13
+  - name: 9b-grpo-r3_core_q9b_cof9/step100
+    display: RAG9-L1
+    group: rag
+    method: grpo_generic
+    method_label: GRPO（R3 奖励）
+    base: Qwen/Qwen3.5-9B
+    init: RAG9-start
+    steps: 100
+    reward: "R3，critic 换成 rm1__core_of9all_9b，其余同 RAG9-start"
+    retrain: "bash scripts/remote/run_q9b_cont.sh（q9b_task.sh grpo_c）"
+    purpose: 第一轮 RAG：补过盲区的 critic 当奖励
+    used_in: 表 13；表 14 的起点
+  - name: 9b-grpo-r3_core_q9b_cr2b/step50
+    display: RAG9-L1ctl
+    group: rag
+    method: grpo_generic
+    method_label: GRPO（R3 奖励）
+    base: Qwen/Qwen3.5-9B
+    init: RAG9-start
+    steps: 50
+    reward: "R3，critic 不换（同 RAG9-start）"
+    retrain: "STEPS_C=50 EVAL_C=50 CRIT_C=rm1__core_9b bash scripts/remote/q9b_task.sh grpo_c"
+    purpose: 第一轮对照：奖励不换，同样从起点训 50 步
+    used_in: 表 13
+  - name: 9b-grpo-r3_core_q9b_dr2n/step50
+    display: RAG9-L2-s50
+    group: rag
+    method: grpo_generic
+    method_label: GRPO（R3 奖励）
+    base: Qwen/Qwen3.5-9B
+    init: RAG9-L1
+    steps: 50
+    reward: "R3，critic 换成 rm1__core_of9r2nall_9b"
+    retrain: "INIT_C=<RAG9-L1> CRIT_C=rm1__core_of9r2nall_9b bash scripts/remote/q9b_task.sh grpo_c"
+    purpose: 第二轮 RAG 第 50 步
+    used_in: 表 14
+  - name: 9b-grpo-r3_core_q9b_dr2n/step100
+    display: RAG9-L2
+    group: rag
+    method: grpo_generic
+    method_label: GRPO（R3 奖励）
+    base: Qwen/Qwen3.5-9B
+    init: RAG9-L1
+    steps: 100
+    reward: "R3，critic 换成 rm1__core_of9r2nall_9b"
+    retrain: "INIT_C=<RAG9-L1> CRIT_C=rm1__core_of9r2nall_9b bash scripts/remote/q9b_task.sh grpo_c"
+    purpose: 第二轮 RAG
+    used_in: 表 14
+  - name: gen-ops-zero
+    display: gen-ops-zero-9b
+    group: gen
+    method: grpo_generic
+    method_label: 起点（清零 LoRA）
+    base: Qwen/Qwen3.5-9B
+    purpose: 9B 错误合成模型的起点：B 矩阵清零的 LoRA，等于基座，配卡片提示词
+    used_in: 表 11 第一行（9B 基座 + 卡片提示词）
+  - name: gen-ops-grpo-s1c9b/step100
+    display: gen-ops-s1-9b
+    group: gen
+    method: grpo_generic
+    method_label: GRPO
+    base: Qwen/Qwen3.5-9B
+    init: gen-ops-zero-9b
+    steps: 100
+    reward: "第一段（基础分）：真错 / 自然 / 操作一致三个 9B 把关模型（sev__v4_9b、rm2__v4_9b、opm__v1_9b），lr 2e-5，每步 16 个任务 × 16 条"
+    retrain: "E=s1c9b bash scripts/remote/run_genops_grpo9.sh"
+    purpose: 9B 错误合成第一段
+    used_in: 表 11
+  - name: gen-ops-grpo-s2c9b/step100
+    display: gen-ops-s2-9b
+    group: gen
+    method: grpo_generic
+    method_label: GRPO
+    base: Qwen/Qwen3.5-9B
+    init: gen-ops-s1-9b
+    steps: 100
+    reward: "第二段：过门槛后起点 critic（rm1__core_r2_bfcl_9b）给分越低越高，难度权重固定 1.5，加判别器项（rm2__d2_9b）"
+    retrain: "bash scripts/remote/run_genops_st2_9.sh"
+    purpose: 9B 错误合成第二段（难度）
+    used_in: 表 11
+  - name: gen-ops-grpo-s3c9/step100
+    display: gen-ops-s3-9b
+    group: gen
+    method: grpo_generic
+    method_label: GRPO
+    base: Qwen/Qwen3.5-9B
+    init: gen-ops-s2-9b
+    steps: 100
+    reward: "第三段：难度只在 critic 0.1–0.9 三角带给分（0.3–0.5 最高），权重 1.5，判别器项"
+    retrain: "bash scripts/remote/run_genops_st34_9.sh"
+    purpose: 9B 错误合成第三段（只奖励 critic 拿不准的区间）
+    used_in: 表 11
+  - name: gen-ops-grpo-s4c9/step100
+    display: gen-ops-s4-9b
+    group: gen
+    method: grpo_generic
+    method_label: GRPO
+    base: Qwen/Qwen3.5-9B
+    init: gen-ops-s3-9b
+    steps: 100
+    reward: "第四段：难度分乘明显错系数（0.5），同一任务里同一种改法分摊奖励（组内多样性 0.8），权重 3.0"
+    retrain: "bash scripts/remote/run_genops_st34_9.sh"
+    purpose: 9B 错误合成第四段；第一轮补盲样本由它造
+    used_in: 表 11；表 12 前两行的数据来源
+  - name: gen-ops-grpo-s3r2/step100
+    display: gen-ops-r2s3-9b
+    group: gen
+    method: grpo_generic
+    method_label: GRPO
+    base: Qwen/Qwen3.5-9B
+    init: gen-ops-s4-9b
+    steps: 100
+    reward: "第二轮第三段：把关模型换成 v5（sev__v5_9b、rm2__v5_9b、opm__v2_9b），critic 换成 rm1__core_of9all_9b，难度权重 1.5"
+    retrain: "bash scripts/remote/run_genops_r2_9.sh"
+    purpose: 第二轮错误合成（选中的终点）；第二轮补盲样本由它造
+    used_in: 第二轮错误合成；表 12 后两行的数据来源
+  - name: gen-ops-grpo-s4r2/step100
+    display: gen-ops-r2s4-9b
+    group: gen
+    method: grpo_generic
+    method_label: GRPO
+    base: Qwen/Qwen3.5-9B
+    init: gen-ops-r2s3-9b
+    steps: 100
+    reward: "第二轮第四段：加明显错系数和组内多样性，权重 3.0"
+    retrain: "bash scripts/remote/run_genops_r2_9.sh"
+    purpose: 第二轮错误合成第四段（对第三段没有额外提升，没选用）
+    used_in: 第二轮错误合成

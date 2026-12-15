@@ -108,3 +108,13 @@ def test_pack_agent_end_to_end(tmp_path, monkeypatch):
     assert b"apigen" not in body
     assert hashlib.sha256(body).hexdigest() == paths["outputs/rt/cs/blind/steps.jsonl"]["sha256"]
     assert not (out / "_filtered").exists()
+
+
+def test_registries_cover_packed_models():
+    """登记表（生成模型卡）和打包工具给的模型名要一一对上，否则发布包里会有没有说明的模型。"""
+    import yaml
+    from scripts.model_cards import release_dir
+    for release, reg in (("q9b", "configs/release_models.yaml"), ("agent", "configs/release_models_agent.yaml")):
+        names = {release_dir(m["name"]) for m in yaml.safe_load(open(reg, encoding="utf-8"))["models"]}
+        packed = {rp.model_name(p) for g, p, _ in RELEASES[release]["entries"]() if g.startswith("models/")}
+        assert packed <= names, (release, sorted(packed - names))
